@@ -56,7 +56,7 @@ jobs:
         id: vendor
         with:
           path: Vendor
-          key: vendor-3-${{ env.LIB_SHA256 }}-${{ hashFiles('Loopback/**') }}
+          key: vendor-4-${{ runner.arch }}-${{ env.LIB_SHA256 }}-${{ hashFiles('Loopback/**') }}
 
       - name: Fetch the idevice library
         if: steps.vendor.outputs.cache-hit != 'true'
@@ -80,8 +80,10 @@ jobs:
           CGO_ENABLED: 1
         run: |
           go mod tidy
-          for target in iphoneos:arm64-apple-ios17.4 iphonesimulator:arm64-apple-ios17.4-simulator; do
+          host=$(uname -m) # The simulator runs on the Mac's own kind of processor.
+          for target in iphoneos:arm64-apple-ios17.4 iphonesimulator:$host-apple-ios17.4-simulator; do
             name=${target%%:*}; triple=${target#*:}
+            export GOARCH=arm64; case "$triple" in x86_64*) export GOARCH=amd64;; esac
             sdk=$(xcrun --sdk "$name" --show-sdk-path)
             export CC="$(xcrun --sdk "$name" --find clang)"
             export CGO_CFLAGS="-target $triple -isysroot $sdk"
@@ -95,7 +97,7 @@ jobs:
           xcodegen generate
           cat > "$RUNNER_TEMP/compile" <<'EOF'
           xcodebuild -project Drift.xcodeproj -target Drift -configuration "$1" -sdk "$2" \
-            SYMROOT="$PWD/build" OBJROOT="$PWD/build/obj-$2" CODE_SIGNING_ALLOWED=NO build > "$2.log" 2>&1 \
+            SYMROOT="$PWD/build" OBJROOT="$PWD/build/obj-$2" CODE_SIGNING_ALLOWED=NO $3 build > "$2.log" 2>&1 \
             || { grep -E 'error:|Undefined|duplicate symbol' "$2.log" | sort -u | head -60; tail -40 "$2.log"; exit 1; }
           grep -E '\.swift.*warning:' "$2.log" | sort -u || true
           EOF
@@ -124,7 +126,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15, macos-26]
+        runner: [macos-15-intel, macos-15]
     steps:
       - uses: actions/checkout@v4
 
@@ -141,7 +143,7 @@ jobs:
         id: vendor
         with:
           path: Vendor
-          key: vendor-3-${{ env.LIB_SHA256 }}-${{ hashFiles('Loopback/**') }}
+          key: vendor-4-${{ runner.arch }}-${{ env.LIB_SHA256 }}-${{ hashFiles('Loopback/**') }}
 
       - name: Fetch the idevice library
         if: steps.vendor.outputs.cache-hit != 'true'
@@ -165,8 +167,10 @@ jobs:
           CGO_ENABLED: 1
         run: |
           go mod tidy
-          for target in iphoneos:arm64-apple-ios17.4 iphonesimulator:arm64-apple-ios17.4-simulator; do
+          host=$(uname -m) # The simulator runs on the Mac's own kind of processor.
+          for target in iphoneos:arm64-apple-ios17.4 iphonesimulator:$host-apple-ios17.4-simulator; do
             name=${target%%:*}; triple=${target#*:}
+            export GOARCH=arm64; case "$triple" in x86_64*) export GOARCH=amd64;; esac
             sdk=$(xcrun --sdk "$name" --show-sdk-path)
             export CC="$(xcrun --sdk "$name" --find clang)"
             export CGO_CFLAGS="-target $triple -isysroot $sdk"
@@ -180,12 +184,12 @@ jobs:
           xcodegen generate
           cat > "$RUNNER_TEMP/compile" <<'EOF'
           xcodebuild -project Drift.xcodeproj -target Drift -configuration "$1" -sdk "$2" \
-            SYMROOT="$PWD/build" OBJROOT="$PWD/build/obj-$2" CODE_SIGNING_ALLOWED=NO build > "$2.log" 2>&1 \
+            SYMROOT="$PWD/build" OBJROOT="$PWD/build/obj-$2" CODE_SIGNING_ALLOWED=NO $3 build > "$2.log" 2>&1 \
             || { grep -E 'error:|Undefined|duplicate symbol' "$2.log" | sort -u | head -60; tail -40 "$2.log"; exit 1; }
           grep -E '\.swift.*warning:' "$2.log" | sort -u || true
           EOF
       - name: Compile for the simulator
-        run: bash "$RUNNER_TEMP/compile" Debug iphonesimulator
+        run: bash "$RUNNER_TEMP/compile" Debug iphonesimulator "ARCHS=$(uname -m)"
 
       - name: Launch every screen
         run: |
