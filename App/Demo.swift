@@ -27,7 +27,8 @@ enum Demo {
                           Stop(path[5], name: "St James's Park", wait: 300)])
         case "waiting", "card", "island":
             var route = Route(path)
-            if name == "waiting" { route?.waits = [Wait(metres: (route?.length ?? 0) * 0.35 + 3, seconds: 600)] }
+            let length = route?.length ?? 0
+            if name == "waiting" { route?.waits = [Wait(metres: length * 0.35 + 3, seconds: 600)] }
             planner.mode = .route
             sim.demo(route: route, at: start)
             sim.seek(to: 0.35)
