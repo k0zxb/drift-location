@@ -41,7 +41,7 @@ jobs:
 
       - name: Geometry tests
         if: matrix.name == 'launch-test'
-        run: swiftc App/Geometry.swift Tests/main.swift -o "$RUNNER_TEMP/tests" && "$RUNNER_TEMP/tests"
+        run: swiftc App/Geometry.swift App/GPX.swift Tests/main.swift -o "$RUNNER_TEMP/tests" && "$RUNNER_TEMP/tests"
 
       - name: Fetch the idevice library
         run: |
@@ -98,21 +98,30 @@ jobs:
           xcrun simctl boot "$id" && xcrun simctl bootstatus "$id" -b
           xcrun simctl install "$id" build/Debug-iphonesimulator/Drift.app
           xcrun simctl privacy "$id" grant location app.drift.location
-          pid=$(xcrun simctl launch "$id" app.drift.location | awk '{print $2}')
-          sleep 12
-          xcrun simctl io "$id" screenshot screen.png
-          ps -p "$pid" > /dev/null || { echo "The app crashed after launch"; exit 1; }
-          xcrun simctl terminate "$id" app.drift.location
           xcrun simctl location "$id" set 51.5007,-0.1246
-          xcrun simctl launch "$id" app.drift.location -skipSetup YES
-          sleep 20
-          xcrun simctl io "$id" screenshot map.png
-
+          mkdir -p shots
+          bundle=app.drift.location
+          shot() { # file, seconds to wait, launch arguments
+            file=$1; wait=$2; shift 2
+            pid=$(xcrun simctl launch --terminate-running-process "$id" $bundle "$@" | awk '{print $2}')
+            sleep "$wait"
+            xcrun simctl io "$id" screenshot "shots/$file.png" > /dev/null 2>&1
+            ps -p "$pid" > /dev/null || { echo "The app crashed: $file"; exit 1; }
+          }
+          shot first-launch 12
+          shot map 12 -skipSetup YES
+          for demo in pin route live joystick search places savePlace settings onboarding error; do
+            shot "$demo" 7 -skipSetup YES -demo "$demo"
+          done
+          xcrun simctl ui "$id" appearance dark
+          for demo in route live joystick settings; do shot "dark-$demo" 6 -skipSetup YES -demo "$demo"; done
+          xcrun simctl ui "$id" appearance light
+          xcrun simctl ui "$id" content_size accessibility-medium
+          for demo in route live onboarding; do shot "large-$demo" 6 -skipSetup YES -demo "$demo"; done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ${{ matrix.name == 'ipa' && 'Drift-ipa' || 'launch-screenshot' }}
+          name: ${{ matrix.name == 'ipa' && 'Drift-ipa' || 'screenshots' }}
           path: |
             Drift.ipa
-            screen.png
-            map.png
+            shots/
