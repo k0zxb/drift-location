@@ -50,8 +50,22 @@ final class DeviceLink: @unchecked Sendable {
     func set(_ coordinate: CLLocationCoordinate2D,
              host: String,
              onStage: @escaping @Sendable (String) -> Void) async throws {
+        try await withImage(host: host, onStage: onStage) { try self.openAndSet(coordinate, host: host) }
+    }
+
+    /// Connects as far as the location service, then closes again. The location isn't touched.
+    func test(host: String, onStage: @escaping @Sendable (String) -> Void) async throws {
+        try await withImage(host: host, onStage: onStage) {
+            defer { self.close() }
+            try self.openSession(host: host)
+        }
+    }
+
+    /// Runs `work` on the queue, mounting the developer image first if its service is missing.
+    private func withImage(host: String, onStage: @escaping @Sendable (String) -> Void,
+                           work: @escaping () throws -> Void) async throws {
         do {
-            try await run { try self.openAndSet(coordinate, host: host) }
+            try await run(work)
             return
         } catch LinkError.serviceMissing {
             // From iOS 17 the service only exists while the developer image is mounted,
@@ -73,7 +87,7 @@ final class DeviceLink: @unchecked Sendable {
         try Task.checkCancellation() // Stop may have been pressed; don't set the location again after it.
         onStage("Connecting…")
         do {
-            try await run { try self.openAndSet(coordinate, host: host) }
+            try await run(work)
         } catch LinkError.serviceMissing(let detail) {
             throw mountError ?? LinkError.serviceMissing(detail)
         }
@@ -100,17 +114,19 @@ final class DeviceLink: @unchecked Sendable {
 
     // MARK: Session (queue only)
 
-    private func openAndSet(_ coordinate: CLLocationCoordinate2D, host: String) throws {
-        if simulation == nil {
-            do {
-                try openTunnel(host: host)
-                try check(remote_server_connect_rsd(adapter, handshake, &server)) { .serviceMissing($0) }
-                try check(location_simulation_new(server, &simulation)) { .simulation($0) }
-            } catch {
-                close()
-                throw error
-            }
+    private func openSession(host: String) throws {
+        do {
+            try openTunnel(host: host)
+            try check(remote_server_connect_rsd(adapter, handshake, &server)) { .serviceMissing($0) }
+            try check(location_simulation_new(server, &simulation)) { .simulation($0) }
+        } catch {
+            close()
+            throw error
         }
+    }
+
+    private func openAndSet(_ coordinate: CLLocationCoordinate2D, host: String) throws {
+        if simulation == nil { try openSession(host: host) }
         do {
             try check(location_simulation_set(simulation, coordinate.latitude, coordinate.longitude)) { .simulation($0) }
         } catch {

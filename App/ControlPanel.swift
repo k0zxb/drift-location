@@ -3,6 +3,7 @@ import SwiftUI
 
 /// The bottom card. Shows only what is useful for the current mode and state.
 struct ControlPanel: View {
+    @Environment(\.palette) private var palette
     @EnvironmentObject private var sim: Simulator
     @EnvironmentObject private var planner: Planner
     @AppStorage("units") private var units = Units.system
@@ -20,8 +21,12 @@ struct ControlPanel: View {
 
     var body: some View {
         VStack(spacing: Theme.gap) {
-            if sim.route == nil { modeSwitch }
-            content
+            if let unfinished = sim.unfinished, !sim.isOn {
+                resumeSection(unfinished)
+            } else {
+                if sim.route == nil { modeSwitch }
+                content
+            }
         }
         .padding(14)
         .frame(maxWidth: 520)
@@ -72,12 +77,15 @@ struct ControlPanel: View {
         var hasNote: Bool
         var showsStops: Bool
         var offersPin: Bool
+        var offersResume: Bool
+        var waiting: Bool
     }
 
     private var cardState: CardState {
         CardState(mode: planner.mode, hasRoute: sim.route != nil, arrived: hasArrived, busy: busyText != nil,
                isOn: sim.isOn, stops: planner.stops.count, hasNote: routeNote != nil,
-               showsStops: showsStops, offersPin: unusedPin != nil)
+               showsStops: showsStops, offersPin: unusedPin != nil,
+               offersResume: sim.unfinished != nil, waiting: sim.waitLeft > 0)
     }
 
     private var busyText: String? {
@@ -125,7 +133,41 @@ struct ControlPanel: View {
         Haptics.tap()
         usedPin = planner.pin?.id
         showsStops = false
-        sim.start(route: route)
+        sim.start(route: route, to: planner.destination)
+    }
+
+    // MARK: Picking up where it was cut off
+
+    @ViewBuilder
+    private func resumeSection(_ state: Unfinished) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Carry on where you left off?").font(.headline)
+            Text(resumeText(state))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 4)
+        .accessibilityElement(children: .combine)
+        HStack(spacing: 10) {
+            Button {
+                Haptics.tap()
+                sim.continueUnfinished()
+            } label: {
+                Text("Continue").lineLimit(1)
+            }
+            .buttonStyle(PrimaryButtonStyle())
+            Button("No thanks") { sim.dismissUnfinished() }
+                .buttonStyle(SecondaryButtonStyle())
+        }
+    }
+
+    private func resumeText(_ state: Unfinished) -> String {
+        let when = state.date.formatted(.relative(presentation: .named))
+        guard let leg = state.leg else { return "Your simulated location was cut off \(when)." }
+        let goal = state.name.map { " to \($0)" } ?? ""
+        return "Your route\(goal) was cut off \(when), \(Int((leg.progress * 100).rounded())) percent of the way."
     }
 
     private func startJoystick() {
@@ -346,8 +388,9 @@ struct ControlPanel: View {
                 Text("Finding a route…")
             }
         } else if let preview = planner.preview {
-            let seconds = preview.length / (max(1, sim.speed) / 3.6)
-            Text("\(units.distance(preview.length)), \(Units.duration(seconds))")
+            let waits = Journey(preview, mode: sim.repeatMode).waitingAhead
+            let seconds = sim.travelTime(preview.length) + waits
+            Text("\(units.distance(preview.length)), \(sim.drivesRealistically ? "about " : "")\(Units.duration(seconds))")
         } else {
             Text("No route")
         }
@@ -357,6 +400,16 @@ struct ControlPanel: View {
         Menu {
             Button { planner.reverse() } label: { Label("Reverse", systemImage: "arrow.left.arrow.right") }
             if planner.trackName == nil {
+                Menu {
+                    Menu("Every stop") { WaitChoices(selected: sameWait) { planner.setWait($0) } }
+                    ForEach(Array(planner.stops.enumerated()), id: \.element.id) { index, stop in
+                        Menu(stop.name ?? "Stop \(index + 1)") {
+                            WaitChoices(selected: stop.wait) { planner.setWait($0, at: stop.id) }
+                        }
+                    }
+                } label: {
+                    Label("Wait at stops", systemImage: "clock")
+                }
                 Button(action: onSaveRoute) { Label("Save route", systemImage: "bookmark") }
             }
             Button(role: .destructive) { planner.clear() } label: { Label("Clear", systemImage: "trash") }
@@ -367,11 +420,26 @@ struct ControlPanel: View {
         .accessibilityLabel("Route options")
     }
 
+    /// The wait shared by all stops, or nil when they differ.
+    private var sameWait: Double? {
+        let waits = Set(planner.stops.map(\.wait))
+        return waits.count == 1 ? waits.first : nil
+    }
+
     // MARK: Running a route
 
     @ViewBuilder
     private var runningSection: some View {
         RouteProgress()
+        if sim.waitLeft > 0 {
+            Button {
+                Haptics.tap()
+                sim.skipWait()
+            } label: {
+                Label("Go now", systemImage: "forward.fill").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(SecondaryButtonStyle(tint: palette.accent))
+        }
         if let pin = unusedPin { pinOffer(pin) }
         SpeedControl()
         HStack(spacing: 10) {
@@ -384,7 +452,7 @@ struct ControlPanel: View {
                     .minimumScaleFactor(0.7)
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
+            .buttonStyle(SecondaryButtonStyle(tint: palette.accent))
             stopButton(wide: false)
         }
     }
@@ -398,10 +466,10 @@ struct ControlPanel: View {
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
-                    .foregroundStyle(Theme.onAccent)
+                    .foregroundStyle(palette.onAccent)
                     .padding(.horizontal, 14)
                     .frame(minHeight: 44)
-                    .background(Theme.accent, in: Capsule())
+                    .background(palette.accent, in: Capsule())
                     .contentShape(Capsule())
             }
             .buttonStyle(.plain)
@@ -413,7 +481,7 @@ struct ControlPanel: View {
         HStack(spacing: 10) {
             Image(systemName: "checkmark.circle.fill")
                 .font(.title2)
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(palette.accent)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Arrived").font(.headline)
@@ -473,6 +541,22 @@ private struct PanelIcon: View {
     }
 }
 
+/// How long to stay at a stop, for use inside a menu.
+private struct WaitChoices: View {
+    let selected: Double?
+    let choose: (Double) -> Void
+    private let minutes: [Double] = [0, 1, 2, 5, 10, 15, 30, 60, 120]
+
+    var body: some View {
+        ForEach(minutes, id: \.self) { value in
+            Button { choose(value * 60) } label: {
+                let title = value == 0 ? "Don't wait" : Units.duration(value * 60)
+                if selected == value * 60 { Label(title, systemImage: "checkmark") } else { Text(title) }
+            }
+        }
+    }
+}
+
 /// What happens at the end of the route. While one is running it can also end it without going back to the real location.
 private struct RepeatMenu: View {
     @EnvironmentObject private var sim: Simulator
@@ -515,6 +599,7 @@ private struct RepeatMenu: View {
 
 /// Distance and time left, with a bar that can be dragged to jump along the route.
 private struct RouteProgress: View {
+    @Environment(\.palette) private var palette
     @EnvironmentObject private var sim: Simulator
     @AppStorage("units") private var units = Units.system
     /// Where the finger is. While set, it is shown instead of the live progress.
@@ -545,14 +630,19 @@ private struct RouteProgress: View {
     private var left: (metres: Double, seconds: Double) {
         if let target {
             let metres = sim.passLength * (1 - target)
-            return (metres, metres / (max(1, sim.speed) / 3.6))
+            return (metres, sim.travelTime(metres))
         }
         return sim.remaining ?? (0, 0)
     }
 
     private var detail: String {
         if target != nil { return "Let go to jump here" }
-        return sim.isMoving ? "\(Units.duration(left.seconds)) at \(units.speed(sim.speed))" : "Paused"
+        guard sim.isMoving else { return "Paused" }
+        if sim.waitLeft > 0 {
+            let seconds = Int(sim.waitLeft.rounded(.up))
+            return String(format: "Waiting here, %d:%02d left", seconds / 60, seconds % 60)
+        }
+        return "\(sim.drivesRealistically ? "About " : "")\(Units.duration(left.seconds)) at \(units.speed(sim.speed))"
     }
 
     private var bar: some View {
@@ -565,7 +655,7 @@ private struct RouteProgress: View {
                 Haptics.tap()
             }
         }
-        .tint(Theme.accent)
+        .tint(palette.accent)
         .frame(minHeight: 44)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Route progress")
@@ -587,6 +677,7 @@ private struct RouteProgress: View {
 
 /// The planned stops, in order. Always in edit mode so the delete and reorder controls are visible.
 private struct StopList: View {
+    @Environment(\.palette) private var palette
     @EnvironmentObject private var planner: Planner
     @ScaledMetric(relativeTo: .subheadline) private var rowHeight: CGFloat = 44
 
@@ -614,11 +705,26 @@ private struct StopList: View {
             Text("\(number)")
                 .foregroundStyle(.secondary)
                 .frame(minWidth: 20)
-            Text(stop.name ?? stop.coordinateText).lineLimit(1)
+            Text(stop.name ?? stop.coordinateText)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Menu {
+                WaitChoices(selected: stop.wait) { planner.setWait($0, at: stop.id) }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "clock")
+                    if stop.wait > 0 { Text(Units.duration(stop.wait)) }
+                }
+                .foregroundStyle(stop.wait > 0 ? palette.accent : Color.secondary)
+                .frame(minWidth: 40, minHeight: 40)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Wait at stop \(number)")
+            .accessibilityValue(stop.wait > 0 ? Units.duration(stop.wait) : "None")
         }
         .font(.subheadline)
         .monospacedDigit()
-        .accessibilityElement(children: .combine)
         .listRowBackground(Color.clear)
         .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
     }

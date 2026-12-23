@@ -68,6 +68,7 @@ final class SetupChecker: ObservableObject {
 
 /// One numbered instruction. Exact button names go in **bold**.
 struct SetupInstruction: View {
+    @Environment(\.palette) private var palette
     let number: Int
     let text: LocalizedStringKey
     @ScaledMetric(relativeTo: .body) private var badge: CGFloat = 26
@@ -82,9 +83,9 @@ struct SetupInstruction: View {
             Text("\(number)")
                 .font(.subheadline.weight(.semibold))
                 .monospacedDigit()
-                .foregroundStyle(Theme.accent)
+                .foregroundStyle(palette.accent)
                 .frame(width: badge, height: badge)
-                .background(Theme.accent.opacity(0.12), in: Circle())
+                .background(palette.accent.opacity(0.12), in: Circle())
             Text(text)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -259,6 +260,7 @@ struct DeveloperModeGuide: View {
 }
 
 struct PairingGuide: View {
+    @Environment(\.palette) private var palette
     @EnvironmentObject private var sim: Simulator
     @State private var showSteps = false
     private let download = URL(string: "https://github.com/jkcoxson/idevice_pair/releases")
@@ -272,7 +274,7 @@ struct PairingGuide: View {
                     Button(showSteps ? "Hide the steps" : "Show the steps") {
                         withAnimation(.snappy) { showSteps.toggle() }
                     }
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(palette.accent)
                     .frame(minHeight: 44)
                 }
             } else {
@@ -291,7 +293,7 @@ struct PairingGuide: View {
             SetupInstruction(1, "Download **idevice_pair** from github.com/jkcoxson/idevice_pair/releases")
             if let download {
                 ShareLink(item: download) { Text("Send me the link").frame(maxWidth: .infinity) }
-                    .buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
+                    .buttonStyle(SecondaryButtonStyle(tint: palette.accent))
             }
             SetupNote("On Windows, install iTunes first. Your iPhone also needs a passcode.")
             SetupInstruction(2, "Plug in your iPhone and unlock it. If it asks, tap **Trust**.")
@@ -315,6 +317,7 @@ struct PairingGuide: View {
 }
 
 struct WireGuardGuide: View {
+    @Environment(\.palette) private var palette
     @ObservedObject var checker: SetupChecker
     @Environment(\.openURL) private var openURL
 
@@ -328,7 +331,7 @@ struct WireGuardGuide: View {
                 } label: {
                     Text("Get WireGuard").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
+                .buttonStyle(SecondaryButtonStyle(tint: palette.accent))
                 SetupInstruction(2, "Tap the button below, then tap **WireGuard** in the row of apps.")
                 sendButton
                 SetupNote("No WireGuard in the row? Swipe it to the end and tap **More**.")
@@ -347,13 +350,13 @@ struct WireGuardGuide: View {
     private var sendButton: some View {
         if let profile = checker.profile {
             ShareLink(item: profile) { Text("Send profile to WireGuard").frame(maxWidth: .infinity) }
-                .buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
+                .buttonStyle(SecondaryButtonStyle(tint: palette.accent))
         } else if let error = checker.profileError {
             Text("Couldn't make the profile. \(error)")
                 .font(.footnote)
                 .fixedSize(horizontal: false, vertical: true)
             Button { checker.exportProfile() } label: { Text("Try again").frame(maxWidth: .infinity) }
-                .buttonStyle(SecondaryButtonStyle(tint: Theme.accent))
+                .buttonStyle(SecondaryButtonStyle(tint: palette.accent))
         } else {
             ProgressView().frame(maxWidth: .infinity, minHeight: 50)
         }

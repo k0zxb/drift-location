@@ -23,7 +23,7 @@ The pairing file gives developer access to your phone. Don't share it or commit 
 1. On Wi-Fi, switch on the Drift tunnel in WireGuard. iOS runs one VPN at a time, so turn others off.
 2. Pick **Teleport**, **Route** or **Joystick**.
    - Teleport: tap the map or search, then **Teleport here**.
-   - Route: tap two or more stops, then **Start route**. Drag the bar to jump along it. GPX files can be imported under Saved > Routes.
+   - Route: tap two or more stops, then **Start route**. Drag the bar to jump along it. The "…" menu sets how long to wait at each stop. GPX files can be imported under Saved > Routes.
    - Joystick: **Start here**, then drag the pad. The lock keeps you walking after you let go.
 3. **Stop** restores your real location. If it ever sticks, restart the iPhone.
 
@@ -34,6 +34,14 @@ The first start after each reboot loads Apple's developer image (about 20 MB, th
 - Free Apple ID: signed for 7 days, three sideloaded apps at most. Sideloadly's automatic refresh re-signs it while the PC is on and can see the phone.
 - Paid Apple Developer account: signed for up to a year.
 - To update, install the new IPA over the old one with the same Apple ID. The pairing file, places and routes are kept.
+
+## Also in the app
+
+- **Check for problems** (in Settings) tests the pairing file, Wi-Fi, WireGuard and Developer Mode, and says what to fix.
+- **Theme** has ten looks, clear to solid glass, your own colors and nine app icons.
+- **Lock Screen controls** show progress and pause or stop a route.
+- If iOS closes Drift mid-route, it offers to carry on from the same spot.
+- Settings shows when a sideloaded install expires, and Drift can remind you the day before.
 
 ## Limits
 

@@ -22,6 +22,20 @@ enum Demo {
         case "route":
             planner.load([Stop(start, name: "Westminster Bridge"), Stop(path[3], name: "Trafalgar Square"),
                           Stop(path[5], name: "St James's Park")])
+        case "waits":
+            planner.load([Stop(start, name: "Westminster Bridge"), Stop(path[3], name: "Trafalgar Square", wait: 600),
+                          Stop(path[5], name: "St James's Park", wait: 300)])
+        case "waiting", "card", "island":
+            var route = Route(path)
+            if name == "waiting" { route?.waits = [Wait(metres: (route?.length ?? 0) * 0.35 + 3, seconds: 600)] }
+            planner.mode = .route
+            sim.demo(route: route, at: start)
+            sim.seek(to: 0.35)
+            planner.fit(path)
+        case "resume":
+            sim.demo(unfinished: Unfinished(date: .now.addingTimeInterval(-900), latitude: 51.5074, longitude: -0.1278, pace: "walk",
+                                            speed: 5, name: "Trafalgar Square",
+                                            leg: .init(mode: "once", done: 400, isReversed: false, waitLeft: 0, progress: 0.42)))
         case "live":
             planner.mode = .route
             sim.demo(route: Route(path), at: start)
@@ -37,7 +51,7 @@ enum Demo {
                 sim.saveRoute([Stop(start), Stop(path[3])], name: "Lunch walk")
             }
         case "error":
-            sim.message = "Couldn't reach the tunnel. Open WireGuard, switch on the Drift tunnel, then try again."
+            sim.demoFailure("Couldn't reach the tunnel. Open WireGuard, switch on the Drift tunnel, then try again.")
         default:
             break
         }

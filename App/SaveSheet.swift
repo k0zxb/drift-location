@@ -3,6 +3,7 @@ import SwiftUI
 
 /// Names a place or route before saving it.
 struct SaveSheet: View {
+    @Environment(\.palette) private var palette
     enum Kind: Identifiable {
         case place(Stop), route([Stop])
 
@@ -55,7 +56,7 @@ struct SaveSheet: View {
             Spacer()
             Button { dismiss() } label: {
                 Text("Cancel")
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(palette.accent)
                     .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
                     .contentShape(Rectangle())
             }

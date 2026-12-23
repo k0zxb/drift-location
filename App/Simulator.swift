@@ -23,6 +23,14 @@ enum Pace: String, CaseIterable, Identifiable {
         case .drive: return 50
         }
     }
+    var verb: String {
+        switch self {
+        case .walk: return "Walking"
+        case .run: return "Running"
+        case .bike: return "Cycling"
+        case .drive: return "Driving"
+        }
+    }
     var transport: MKDirectionsTransportType { self == .drive ? .automobile : .walking }
 }
 
@@ -31,6 +39,8 @@ struct Place: Codable, Identifiable, Equatable {
     var name: String
     var latitude: Double
     var longitude: Double
+    /// Seconds to wait here when it is a stop on a route.
+    var wait: Double?
     var coordinate: CLLocationCoordinate2D { .init(latitude: latitude, longitude: longitude) }
 }
 
@@ -60,7 +70,11 @@ final class Simulator: NSObject, ObservableObject {
     @Published private(set) var places: [Place] = Saved.places("places")
     @Published private(set) var recents: [Place] = Saved.places("recents")
     @Published private(set) var savedRoutes: [SavedRoute] = Saved.routes()
-    @Published var message: String?
+    @Published var message: String? { didSet { if message == nil { offersCheck = false } } }
+    /// Whether the message is about the connection, so the check for problems can help.
+    @Published private(set) var offersCheck = false
+    /// A simulation that was cut off. Offered until it is continued or dismissed.
+    @Published private(set) var unfinished: Unfinished?
     @Published var pace: Pace = Saved.pace {
         didSet {
             UserDefaults.standard.set(pace.rawValue, forKey: "pace")
@@ -73,6 +87,9 @@ final class Simulator: NSObject, ObservableObject {
     }
     @Published var variesSpeed: Bool = Saved.variesSpeed {
         didSet { UserDefaults.standard.set(variesSpeed, forKey: "variesSpeed") }
+    }
+    @Published var realisticDriving: Bool = Saved.realisticDriving {
+        didSet { UserDefaults.standard.set(realisticDriving, forKey: "realisticDriving") }
     }
     @Published var repeatMode: RepeatMode = Saved.repeatMode {
         didSet {
@@ -94,6 +111,13 @@ final class Simulator: NSObject, ObservableObject {
     private var drift = 1.0
     /// Where we are along `route`. Set and cleared together with it.
     private var journey: Journey?
+    private var driver = Driver()
+    /// Where the route leads, for the Lock Screen and the arrival alert.
+    private var destination: String?
+    private let card = LiveCard()
+    private var savedAt = Date.distantPast
+    /// The Lock Screen card is drawn in the theme's colour.
+    var accent = RGB(0, 0.47, 0.49) { didSet { if accent != oldValue { updateCard() } } }
     #if DEBUG
     private var isDemo = false
     #endif
@@ -118,10 +142,20 @@ final class Simulator: NSObject, ObservableObject {
     /// Whether the current pass runs from the end of the route to its start.
     var isReturning: Bool { journey?.isReversed ?? false }
 
-    /// What is left of the current pass. Nil without a route.
+    /// What is left of the current pass, including waits. Nil without a route.
     var remaining: (metres: Double, seconds: Double)? {
         guard let journey else { return nil }
-        return (metres: journey.remaining, seconds: journey.remaining / (max(0.1, speed) / 3.6))
+        return (metres: journey.remaining, seconds: travelTime(journey.remaining) + journey.waitingAhead)
+    }
+
+    /// Seconds left to wait at the current stop.
+    var waitLeft: Double { journey?.waitLeft ?? 0 }
+
+    var drivesRealistically: Bool { pace == .drive && realisticDriving }
+
+    /// An estimate: with realistic driving, red lights are random.
+    func travelTime(_ metres: Double) -> Double {
+        metres / (max(0.1, speed) / 3.6) + (drivesRealistically ? Driver.lightSeconds(over: metres) : 0)
     }
 
     override init() {
@@ -129,6 +163,18 @@ final class Simulator: NSObject, ObservableObject {
         locator.delegate = self
         locator.desiredAccuracy = kCLLocationAccuracyBest
         locator.pausesLocationUpdatesAutomatically = false
+        unfinished = Resume.read()
+        DriftRemote.perform = { [weak self] in self?.remote($0) }
+    }
+
+    /// A button on the Lock Screen.
+    private func remote(_ action: String) {
+        switch action {
+        case "pause" where isMoving, "resume" where !isMoving: togglePause()
+        case "skip": skipWait()
+        case "stop": stop()
+        default: break
+        }
     }
 
     // MARK: Actions
@@ -153,9 +199,41 @@ final class Simulator: NSObject, ObservableObject {
         jump(to: start)
     }
 
-    func start(route: Route) {
+    func start(route: Route, to name: String? = nil) {
         follow(route)
+        destination = name
+        Resume.write(route)
         begin()
+    }
+
+    func skipWait() {
+        journey?.skipWait()
+        updateCard()
+    }
+
+    /// Carries on from where the last simulation was cut off.
+    func continueUnfinished() {
+        guard !isOn, let state = unfinished else { return }
+        unfinished = nil
+        if let pace = Pace(rawValue: state.pace) { self.pace = pace }
+        speed = min(130, max(1, state.speed))
+        guard let leg = state.leg, let route = Resume.readRoute() else {
+            jump(to: state.coordinate)
+            return
+        }
+        let mode = RepeatMode(rawValue: leg.mode) ?? .once
+        repeatMode = mode
+        follow(route)
+        destination = state.name
+        journey = Journey(route, mode: mode, done: leg.done, isReversed: leg.isReversed, waitLeft: leg.waitLeft)
+        travelled = journey?.done ?? 0
+        position = journey?.position
+        begin()
+    }
+
+    func dismissUnfinished() {
+        unfinished = nil
+        Resume.clear()
     }
 
     /// Pauses or resumes the route. After arriving, it runs the route back the other way.
@@ -169,6 +247,8 @@ final class Simulator: NSObject, ObservableObject {
             travelled = journey?.done ?? 0
             isMoving = true
         }
+        driver = Driver()
+        updateCard()
     }
 
     func seek(to progress: Double) {
@@ -177,11 +257,13 @@ final class Simulator: NSObject, ObservableObject {
         travelled = journey?.done ?? 0
         position = journey?.position
         needsPush = true
+        updateCard()
     }
 
     func cancelRoute() {
         route = nil
         journey = nil
+        destination = nil
         isMoving = false
         travelled = 0
         heading = nil
@@ -193,6 +275,7 @@ final class Simulator: NSObject, ObservableObject {
         loop = nil
         cancelRoute()
         stick = .zero
+        Resume.clear()
         #if DEBUG
         if isDemo {
             isDemo = false
@@ -273,7 +356,8 @@ final class Simulator: NSObject, ObservableObject {
         guard stops.count >= 2 else { return }
         let name = Self.trimmed(name)
         let saved = stops.enumerated().map { index, stop in
-            Place(name: stop.name ?? "Stop \(index + 1)", latitude: stop.latitude, longitude: stop.longitude)
+            Place(name: stop.name ?? "Stop \(index + 1)", latitude: stop.latitude, longitude: stop.longitude,
+                  wait: stop.wait > 0 ? stop.wait : nil)
         }
         savedRoutes.insert(SavedRoute(name: name.isEmpty ? "Route \(savedRoutes.count + 1)" : name, stops: saved), at: 0)
         Saved.write(savedRoutes, "savedRoutes")
@@ -320,6 +404,7 @@ final class Simulator: NSObject, ObservableObject {
     private func follow(_ route: Route) {
         self.route = route
         journey = Journey(route, mode: repeatMode)
+        driver = Driver()
         travelled = 0
         heading = nil
         isMoving = true
@@ -338,8 +423,10 @@ final class Simulator: NSObject, ObservableObject {
         }
         guard status != .stopping else { return }
         needsPush = true
+        unfinished = nil
         guard loop == nil else { return }
         status = .working("Connecting…")
+        if Alerts.arrivalIsOn || Alerts.expiryIsOn { Task { await Alerts.ask() } }
         // A live location session is what lets iOS keep the app running in the background.
         locator.allowsBackgroundLocationUpdates = true
         locator.showsBackgroundLocationIndicator = true
@@ -376,17 +463,23 @@ final class Simulator: NSObject, ObservableObject {
                     failures = 0
                     lastPush = clock.now
                     status = .active
+                    updateCard()
+                    saveProgress()
                 } catch {
                     if Task.isCancelled { return }
                     failures += 1
                     if !everConnected || failures > 6 {
+                        if everConnected { saveProgress(force: true) }
                         message = error.localizedDescription
+                        offersCheck = true
                         loop = nil
                         cancelRoute()
                         finish()
+                        unfinished = Resume.read()
                         return
                     }
                     status = .reconnecting
+                    updateCard()
                     heading = nil
                     needsPush = true
                     try? await Task.sleep(for: .seconds(min(15, 1 << failures)))
@@ -405,8 +498,8 @@ final class Simulator: NSObject, ObservableObject {
             if heading != nil { heading = nil }
             return false
         }
-        if route != nil && !isMoving {
-            heading = nil // Just arrived.
+        if route != nil && (!isMoving || waitLeft > 0) {
+            heading = nil // Just arrived, or waiting at a stop.
         } else if let before, let position, Geometry.distance(before, position) > 0.001 {
             heading = Geometry.bearing(before, position)
         }
@@ -426,16 +519,92 @@ final class Simulator: NSObject, ObservableObject {
         }
 
         guard isMoving, var next = journey else { return false }
-        next.advance(metres)
+        let cruise = metres / max(0.001, seconds)
+        next.travel(drivesRealistically ? driver.metres(along: next, cruise: cruise, seconds: seconds) : metres, seconds: seconds)
         journey = next
         travelled = next.done
         position = next.position
-        if next.hasArrived { isMoving = false }
+        if next.hasArrived {
+            isMoving = false
+            #if DEBUG
+            if isDemo { return true }
+            #endif
+            Alerts.arrived(at: next.isReversed ? nil : destination)
+        }
         return true
+    }
+
+    // MARK: Lock Screen and resuming
+
+    /// Every few seconds, so that being closed by iOS costs almost nothing.
+    private func saveProgress(force: Bool = false) {
+        guard let position, force || Date.now.timeIntervalSince(savedAt) > 5 else { return }
+        savedAt = .now
+        let leg = journey.map {
+            Unfinished.Leg(mode: repeatMode.rawValue, done: $0.done, isReversed: $0.isReversed,
+                           waitLeft: $0.waitLeft, progress: $0.progress)
+        }
+        Resume.write(Unfinished(date: .now, latitude: position.latitude, longitude: position.longitude,
+                                pace: pace.rawValue, speed: speed, name: destination, leg: leg))
+    }
+
+    private func updateCard() {
+        switch status {
+        case .active, .reconnecting: if let state = cardState { card.show(state) }
+        case .idle, .working, .stopping: break
+        }
+    }
+
+    private var cardState: LiveCard.State? {
+        guard position != nil else { return nil }
+        let units = UserDefaults.standard.string(forKey: "units").flatMap(Units.init(rawValue:)) ?? .system
+        var state = LiveCard.State(phase: .holding, title: "Location is simulated", detail: "Drift is keeping it there",
+                                   icon: "location.fill", progress: nil, began: .now, ends: nil, accent: accent)
+        if let journey, let remaining {
+            state.icon = pace.icon
+            state.progress = journey.progress
+            state.detail = "\(units.distance(remaining.metres)) left, about \(Units.duration(remaining.seconds))"
+            let goal = (journey.isReversed ? nil : destination).map { " to \($0)" } ?? ""
+            if journey.hasArrived {
+                state.phase = .arrived
+                state.title = "Arrived"
+                state.detail = "Staying here"
+            } else if !isMoving {
+                state.phase = .paused
+                state.title = "Paused"
+            } else if journey.waitLeft > 0 {
+                state.phase = .waiting
+                state.title = "Waiting at a stop"
+                state.ends = .now.addingTimeInterval(journey.waitLeft)
+            } else {
+                state.phase = .moving
+                state.title = "\(pace.verb)\(goal)"
+                // Placed so that iOS draws the bar at today's progress and fills it by the arrival time.
+                let left = max(1, remaining.seconds)
+                let whole = left / max(0.001, 1 - journey.progress)
+                state.began = .now.addingTimeInterval(left - whole)
+                state.ends = .now.addingTimeInterval(left)
+            }
+        }
+        if status == .reconnecting {
+            state.phase = .reconnecting
+            state.title = "Reconnecting…"
+        }
+        return state
+    }
+
+    // MARK: Checking the connection
+
+    var locationPermission: CLAuthorizationStatus { locator.authorizationStatus }
+
+    /// Goes through everything a real start does, without changing the location.
+    func testConnection(onStage: @escaping @Sendable (String) -> Void) async throws {
+        try await link.test(host: host, onStage: onStage)
     }
 
     private func finish() {
         status = .idle
+        card.end()
         position = nil
         heading = nil
         needsPush = false
@@ -457,13 +626,22 @@ final class Simulator: NSObject, ObservableObject {
             stick = CGVector(dx: 0.7, dy: 0.7)
         }
         status = .active
+        updateCard()
         loop = Task { [weak self] in
             while true {
                 try? await Task.sleep(for: .milliseconds(500))
                 guard !Task.isCancelled, let self else { return }
                 _ = self.advance(0.5)
+                self.updateCard()
             }
         }
+    }
+
+    var demoCard: LiveCard.State? { cardState }
+    func demo(unfinished: Unfinished) { self.unfinished = unfinished }
+    func demoFailure(_ text: String) {
+        message = text
+        offersCheck = true
     }
     #endif
 }
@@ -483,6 +661,7 @@ private enum Saved {
 
     static var pace: Pace { store.string(forKey: "pace").flatMap(Pace.init(rawValue:)) ?? .walk }
     static var repeatMode: RepeatMode { store.string(forKey: "repeatMode").flatMap(RepeatMode.init(rawValue:)) ?? .once }
+    static var realisticDriving: Bool { store.object(forKey: "realisticDriving") as? Bool ?? true }
     static var variesSpeed: Bool { store.object(forKey: "variesSpeed") as? Bool ?? true }
     static var speed: Double {
         guard let speed = store.object(forKey: "speed") as? Double, (1...130).contains(speed) else { return pace.speed }

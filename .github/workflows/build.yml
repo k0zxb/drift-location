@@ -2,6 +2,7 @@ name: Build IPA
 
 on:
   push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -30,10 +31,15 @@ jobs:
       - run: go vet .
       - run: go test -race -timeout 60s -v .
 
-  # One job on purpose: every extra Mac is another wait in GitHub's queue.
-  app:
-    runs-on: macos-15
+  # GitHub is often short of Macs, so each job lines up for two kinds. Whichever finishes first is enough.
+  ipa:
+    name: ipa (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15-intel, macos-26]
     steps:
       - uses: actions/checkout@v4
 
@@ -50,7 +56,7 @@ jobs:
         id: vendor
         with:
           path: Vendor
-          key: vendor-2-${{ env.LIB_SHA256 }}-${{ hashFiles('Loopback/**') }}
+          key: vendor-3-${{ env.LIB_SHA256 }}-${{ hashFiles('Loopback/**') }}
 
       - name: Fetch the idevice library
         if: steps.vendor.outputs.cache-hit != 'true'
@@ -83,7 +89,7 @@ jobs:
             go build -trimpath -tags netgo -buildmode=c-archive -o "$GITHUB_WORKSPACE/Vendor/loopback/$name/libdriftwg.a" .
           done
 
-      - name: Compile for iPhone
+      - name: Prepare the project
         run: |
           command -v xcodegen || brew install xcodegen
           xcodegen generate
@@ -93,53 +99,131 @@ jobs:
             || { grep -E 'error:|Undefined|duplicate symbol' "$2.log" | sort -u | head -60; tail -40 "$2.log"; exit 1; }
           grep -E '\.swift.*warning:' "$2.log" | sort -u || true
           EOF
-          bash "$RUNNER_TEMP/compile" Release iphoneos
+      - name: Compile for iPhone
+        run: bash "$RUNNER_TEMP/compile" Release iphoneos
 
       - name: Package and check the IPA
         run: |
           app=build/Release-iphoneos/Drift.app
           plutil -lint "$app/Info.plist"
           lipo -archs "$app/Drift" | grep -qx arm64
+          test -d "$app/PlugIns/DriftWidget.appex"
           mkdir Payload && cp -R "$app" Payload/
           zip -qry Drift.ipa Payload
           unzip -tq Drift.ipa && ls -lh Drift.ipa
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Drift-ipa
+          name: Drift-ipa-${{ matrix.runner }}
           path: Drift.ipa
 
-      - name: Launch every screen in the simulator
+  screens:
+    name: screens (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-26]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Use Xcode 26
         run: |
-          bash "$RUNNER_TEMP/compile" Debug iphonesimulator
+          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          echo "$xcode"
+
+      - name: Geometry tests
+        run: swiftc App/Geometry.swift App/GPX.swift Tests/main.swift -o "$RUNNER_TEMP/tests" && "$RUNNER_TEMP/tests"
+
+      - uses: actions/cache@v4
+        id: vendor
+        with:
+          path: Vendor
+          key: vendor-3-${{ env.LIB_SHA256 }}-${{ hashFiles('Loopback/**') }}
+
+      - name: Fetch the idevice library
+        if: steps.vendor.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL --retry 3 "$LIB_URL" -o "$RUNNER_TEMP/lib.zip"
+          echo "$LIB_SHA256  $RUNNER_TEMP/lib.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/lib.zip" -d "$RUNNER_TEMP/lib"
+          mkdir -p Vendor
+          mv "$RUNNER_TEMP/lib/swift/IDevice.xcframework" Vendor/
+
+      - uses: actions/setup-go@v5
+        if: steps.vendor.outputs.cache-hit != 'true'
+        with: { go-version: stable, cache: false }
+
+      - name: Build the tunnel endpoint
+        if: steps.vendor.outputs.cache-hit != 'true'
+        working-directory: Loopback
+        env:
+          GOOS: ios
+          GOARCH: arm64
+          CGO_ENABLED: 1
+        run: |
+          go mod tidy
+          for target in iphoneos:arm64-apple-ios17.4 iphonesimulator:arm64-apple-ios17.4-simulator; do
+            name=${target%%:*}; triple=${target#*:}
+            sdk=$(xcrun --sdk "$name" --show-sdk-path)
+            export CC="$(xcrun --sdk "$name" --find clang)"
+            export CGO_CFLAGS="-target $triple -isysroot $sdk"
+            export CGO_LDFLAGS="$CGO_CFLAGS"
+            go build -trimpath -tags netgo -buildmode=c-archive -o "$GITHUB_WORKSPACE/Vendor/loopback/$name/libdriftwg.a" .
+          done
+
+      - name: Prepare the project
+        run: |
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate
+          cat > "$RUNNER_TEMP/compile" <<'EOF'
+          xcodebuild -project Drift.xcodeproj -target Drift -configuration "$1" -sdk "$2" \
+            SYMROOT="$PWD/build" OBJROOT="$PWD/build/obj-$2" CODE_SIGNING_ALLOWED=NO build > "$2.log" 2>&1 \
+            || { grep -E 'error:|Undefined|duplicate symbol' "$2.log" | sort -u | head -60; tail -40 "$2.log"; exit 1; }
+          grep -E '\.swift.*warning:' "$2.log" | sort -u || true
+          EOF
+      - name: Compile for the simulator
+        run: bash "$RUNNER_TEMP/compile" Debug iphonesimulator
+
+      - name: Launch every screen
+        run: |
           id=$(xcrun simctl list devices available -j | python3 -c "import json,re,sys; d=json.load(sys.stdin)['devices']; v=lambda k: [int(n) for n in re.findall(r'\d+', k)]; print(next(x['udid'] for k in sorted((k for k in d if 'iOS' in k), key=v, reverse=True) for x in d[k] if x['name'].startswith('iPhone')))")
           xcrun simctl boot "$id" && xcrun simctl bootstatus "$id" -b
           xcrun simctl install "$id" build/Debug-iphonesimulator/Drift.app
-          xcrun simctl privacy "$id" grant location app.drift.location
+          bundle=app.drift.location
+          xcrun simctl privacy "$id" grant location $bundle
           xcrun simctl location "$id" set 51.5007,-0.1246
           mkdir -p shots
-          bundle=app.drift.location
-          shot() { # file, seconds to wait, launch arguments
-            file=$1; wait=$2; shift 2
-            pid=$(xcrun simctl launch --terminate-running-process "$id" $bundle "$@" | awk '{print $2}')
+          open_app() { # seconds to wait, launch arguments
+            wait=$1; shift
+            pid=$(xcrun simctl launch --terminate-running-process "$id" $bundle -skipSetup YES "$@" | awk '{print $2}')
             sleep "$wait"
-            xcrun simctl io "$id" screenshot "shots/$file.png" > /dev/null 2>&1
-            ps -p "$pid" > /dev/null || { echo "The app crashed: $file"; exit 1; }
+            ps -p "$pid" > /dev/null || { echo "The app crashed: $*"; exit 1; }
           }
-          shot first-launch 12
-          shot map 12 -skipSetup YES
-          for demo in pin route live joystick search places savePlace settings onboarding error; do
-            shot "$demo" 7 -skipSetup YES -demo "$demo"
-          done
+          snap() { xcrun simctl io "$id" screenshot "shots/$1.png" > /dev/null 2>&1; }
+          shot() { file=$1; shift; open_app 5 "$@"; snap "$file"; }
+          open_app 12 # The first launch has to load the map.
+          shot map
+          for demo in waits waiting resume card check theme settings places onboarding error joystick; do shot "$demo" -demo "$demo"; done
+          shot expiry -demo expiry -demoExpiry 1
+          shot expiry-map -demoExpiry 1
+          for theme in beige rose ocean sunset ice mono; do shot "live-$theme" -demo live -demoTheme "$theme"; done
+          shot settings-beige -demo settings -demoTheme beige
+          shot onboarding-lavender -demo onboarding -demoTheme lavender
+          open_app 5 -demo island -demoTheme beige
+          xcrun simctl launch "$id" com.apple.Preferences > /dev/null; sleep 4; snap island
           xcrun simctl ui "$id" appearance dark
-          for demo in route live joystick settings; do shot "dark-$demo" 6 -skipSetup YES -demo "$demo"; done
+          for theme in beige midnight forest; do shot "dark-$theme" -demo waits -demoTheme "$theme"; done
+          shot dark-theme -demo theme -demoTheme midnight
           xcrun simctl ui "$id" appearance light
           xcrun simctl ui "$id" content_size accessibility-medium
-          for demo in route live onboarding; do shot "large-$demo" 6 -skipSetup YES -demo "$demo"; done
+          for demo in waiting check resume; do shot "large-$demo" -demo "$demo"; done
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: screenshots
+          name: screens-${{ matrix.runner }}
           path: shots/
           if-no-files-found: ignore

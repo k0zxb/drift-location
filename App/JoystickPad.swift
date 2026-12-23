@@ -3,6 +3,7 @@ import SwiftUI
 /// Steers the simulated location. Up is always north, because the map doesn't rotate.
 /// The lock keeps the last direction going after the finger lifts.
 struct JoystickPad: View {
+    @Environment(\.palette) private var palette
     @EnvironmentObject private var sim: Simulator
     @Environment(\.scenePhase) private var scenePhase
     /// What `sim.stick` was last set to: x east, y north, length 0...1.
@@ -60,7 +61,7 @@ struct JoystickPad: View {
                 .foregroundStyle(.primary)
                 .offset(y: -(size / 2 - 10))
             Circle()
-                .fill(Theme.accent)
+                .fill(palette.accent)
                 .frame(width: knobSize, height: knobSize)
                 .offset(x: tilt.dx * knobTravel, y: -tilt.dy * knobTravel)
         }
@@ -107,7 +108,7 @@ struct JoystickPad: View {
                 if isLocked { Text("Unlock").lineLimit(1) }
             }
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(isLocked ? Theme.accent : Color.primary)
+            .foregroundStyle(isLocked ? palette.accent : Color.primary)
             .padding(.horizontal, isLocked ? 14 : 0)
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(Capsule())

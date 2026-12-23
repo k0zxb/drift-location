@@ -42,9 +42,17 @@ enum Geometry {
     }
 }
 
+/// A pause at one spot along a route.
+struct Wait: Codable, Equatable {
+    /// From the start of the route.
+    var metres: Double
+    var seconds: Double
+}
+
 /// A path you can ask "where am I after N metres?"
 struct Route {
     let points: [CLLocationCoordinate2D]
+    var waits: [Wait] = []
     private let cumulative: [Double]
 
     var length: Double { cumulative.last ?? 0 }
@@ -115,6 +123,9 @@ struct Journey {
     private(set) var passLength: Double
     private let closing: Double
 
+    /// Seconds left to wait at the current stop. Nothing moves until it reaches zero.
+    private(set) var waitLeft = 0.0
+
     init(_ route: Route, mode: RepeatMode) {
         self.route = route
         self.mode = mode
@@ -122,15 +133,88 @@ struct Journey {
         passLength = mode == .loop ? route.length + closing : route.length
     }
 
+    /// Picks up a journey that was interrupted.
+    init(_ route: Route, mode: RepeatMode, done: Double, isReversed: Bool, waitLeft: Double) {
+        self.init(route, mode: mode)
+        self.isReversed = isReversed
+        self.done = done.isFinite ? min(passLength, max(0, done)) : 0
+        self.waitLeft = waitLeft.isFinite ? max(0, waitLeft) : 0
+    }
+
     var remaining: Double { max(0, passLength - done) }
     var progress: Double { min(1, max(0, done / passLength)) }
     var hasArrived: Bool { mode == .once && done >= passLength }
 
-    var position: CLLocationCoordinate2D {
-        if done <= route.length { return route.position(at: isReversed ? route.length - done : done) }
+    var position: CLLocationCoordinate2D { position(at: done) }
+
+    /// Where this pass is after `metres`.
+    private func position(at metres: Double) -> CLLocationCoordinate2D {
+        if metres <= route.length { return route.position(at: isReversed ? route.length - metres : metres) }
         let first = route.points[0], last = route.points[route.points.count - 1]
-        let t = min(1, (done - route.length) / closing)
+        let t = min(1, (metres - route.length) / closing)
         return isReversed ? Geometry.between(first, last, t) : Geometry.between(last, first, t)
+    }
+
+    // MARK: Waits
+
+    /// Two spots this close, in metres, are the same stop.
+    private static let sameSpot = 0.05
+
+    /// How far into this pass a wait is.
+    private func place(of wait: Wait) -> Double { isReversed ? route.length - wait.metres : wait.metres }
+
+    /// Waits still to come in this pass. One at the very end belongs to the next pass.
+    private var waitsAhead: [(at: Double, seconds: Double)] {
+        route.waits.map { (at: place(of: $0), seconds: $0.seconds) }
+            .filter { $0.seconds > 0 && $0.at > done + Self.sameSpot && $0.at < passLength - Self.sameSpot }
+    }
+
+    /// Seconds of waiting left in this pass, including the current stop.
+    var waitingAhead: Double { waitLeft + waitsAhead.reduce(0) { $0 + $1.seconds } }
+
+    /// Metres to the next place where we must stand still or turn round.
+    var nextHalt: Double {
+        let end = mode == .loop && closing < 1 ? Double.infinity : remaining
+        return min(end, waitsAhead.map { $0.at - done }.min() ?? .infinity)
+    }
+
+    /// Travels, pausing at every stop that has a wait.
+    mutating func travel(_ metres: Double, seconds: Double) {
+        if waitLeft > 0 {
+            waitLeft = max(0, waitLeft - max(0, seconds))
+            return
+        }
+        guard metres > 0, metres.isFinite else { return }
+        if let next = waitsAhead.min(by: { $0.at < $1.at }), next.at - done <= metres {
+            done = next.at
+            waitLeft = next.seconds
+            return
+        }
+        let endsPass = mode != .once && metres >= remaining
+        advance(metres)
+        guard endsPass else { return }
+        // We are where a pass begins. In a closed loop, the route's end is the same spot.
+        let isClosed = mode == .loop && closing < 1
+        let here = route.waits.filter {
+            place(of: $0) <= Self.sameSpot || (isClosed && place(of: $0) >= route.length - Self.sameSpot)
+        }
+        if let wait = here.map(\.seconds).max(), wait > 0 {
+            done = 0
+            waitLeft = wait
+        }
+    }
+
+    mutating func skipWait() { waitLeft = 0 }
+
+    // MARK: Turns
+
+    /// How sharply the path turns `ahead` metres from here, in degrees. 0 is straight on.
+    func turn(ahead: Double) -> Double {
+        let spot = done + ahead, reach = 10.0
+        guard spot - reach >= 0, spot + reach <= passLength else { return 0 }
+        let before = position(at: spot - reach), here = position(at: spot), after = position(at: spot + reach)
+        guard Geometry.distance(before, here) > 1, Geometry.distance(here, after) > 1 else { return 180 }
+        return abs(Geometry.wrap(Geometry.bearing(here, after) - Geometry.bearing(before, here)))
     }
 
     mutating func advance(_ metres: Double) {
@@ -166,6 +250,7 @@ struct Journey {
         guard progress.isFinite else { return }
         passLength = length(for: mode)
         done = min(1, max(0, progress)) * passLength
+        waitLeft = 0
     }
 
     private func length(for mode: RepeatMode) -> Double {
@@ -178,5 +263,55 @@ struct Journey {
         if !endedWhereItBegan { isReversed.toggle() }
         done = 0
         passLength = length(for: mode)
+    }
+}
+
+/// Drives the way people do: speeds up gradually, slows down for turns and stops at some junctions.
+struct Driver {
+    /// Metres per second.
+    private(set) var velocity = 0.0
+    /// Seconds left at a red light.
+    private(set) var lightLeft = 0.0
+    private var lightIn = 600.0
+
+    private static let braking = 2.5, pulling = 2.0, crawl = 1.5
+
+    /// On average, a light this long comes up once in this many metres. Used for the arrival estimate.
+    static func lightSeconds(over metres: Double) -> Double { metres / 900 * 20 }
+
+    /// How far to go in the next `seconds`. `cruise` is the speed on an open road, in metres per second.
+    mutating func metres(along journey: Journey, cruise: Double, seconds: Double,
+                         random: (ClosedRange<Double>) -> Double = { .random(in: $0) }) -> Double {
+        if journey.waitLeft > 0 {
+            velocity = 0
+            return 0
+        }
+        if lightLeft > 0 {
+            velocity = 0
+            lightLeft = max(0, lightLeft - seconds)
+            return 0
+        }
+        var limit = cruise
+        func slow(to speed: Double, in distance: Double) {
+            limit = min(limit, (speed * speed + 2 * Self.braking * max(0, distance)).squareRoot())
+        }
+        slow(to: 0, in: lightIn)
+        slow(to: 0, in: journey.nextHalt)
+        let horizon = min(400, cruise * cruise / (2 * Self.braking)) + 8
+        for ahead in stride(from: 0, through: horizon, by: 4) {
+            let turn = journey.turn(ahead: ahead)
+            if turn > 25 { slow(to: max(2.5, 13 - turn * 0.095), in: ahead - 4) }
+        }
+        velocity = max(min(Self.crawl, cruise), min(limit, velocity + Self.pulling * seconds))
+        let metres = velocity * seconds
+        guard metres >= lightIn else {
+            lightIn -= metres
+            return metres
+        }
+        let toLight = lightIn
+        velocity = 0
+        lightIn = random(400...1400)
+        lightLeft = random(6...34)
+        return toLight
     }
 }

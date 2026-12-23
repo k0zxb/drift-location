@@ -201,6 +201,88 @@ tiny.advance(.nan)
 tiny.advance(-5)
 expect(agrees(tiny), "nonsense steps are ignored")
 
+// MARK: Waits
+
+/// Travels in small steps and returns how many seconds were spent standing still.
+func standing(_ journey: inout Journey, metres: Double, ticks: Int) -> Double {
+    var still = 0.0
+    for _ in 0..<ticks {
+        let before = journey.position
+        journey.travel(metres, seconds: 0.5)
+        if Geometry.distance(before, journey.position) < 0.001, !journey.hasArrived { still += 0.5 }
+    }
+    return still
+}
+
+var stopping = route
+stopping.waits = [Wait(metres: 0, seconds: 20), Wait(metres: 100, seconds: 30), Wait(metres: route.length, seconds: 40)]
+var waiter = Journey(stopping, mode: .once)
+expect(near(waiter.waitingAhead, 30, 0.001) && near(waiter.nextHalt, 100, 0.2), "waits: only the middle stop is ahead")
+waiter.travel(99, seconds: 1)
+waiter.travel(20, seconds: 1)
+expect(Geometry.distance(waiter.position, corner) < 0.2 && waiter.waitLeft == 30, "waits: stops exactly at the stop")
+waiter.travel(20, seconds: 10)
+expect(waiter.waitLeft == 20 && Geometry.distance(waiter.position, corner) < 0.2, "waits: stays there")
+waiter.skipWait()
+waiter.travel(20, seconds: 1)
+expect(near(waiter.done, 120, 0.2) && waiter.waitLeft == 0, "waits: can be skipped, and don't start again")
+waiter.travel(5000, seconds: 1)
+expect(waiter.hasArrived && waiter.waitLeft == 0, "waits: arriving isn't a wait")
+
+var single = Journey(stopping, mode: .once)
+expect(near(standing(&single, metres: 1, ticks: 400), 30, 1), "once: waits at the middle stop")
+var there = Journey(stopping, mode: .bounce)
+expect(near(standing(&there, metres: 1, ticks: 200 + 60 + 80 + 200 + 60 + 40 + 5), 30 + 40 + 30 + 20, 2), "bounce: waits at both ends and in between")
+var around = Journey(stopping, mode: .loop)
+expect(near(standing(&around, metres: 1, ticks: Int(around.passLength) + 60 + 80 + 40 + 5), 30 + 40 + 20, 2), "loop: waits at every stop once")
+var closedStops = square
+closedStops.waits = [Wait(metres: 0, seconds: 10), Wait(metres: square.length, seconds: 10)]
+var ring = Journey(closedStops, mode: .loop)
+expect(near(standing(&ring, metres: 1, ticks: 400 + 20 + 50), 10, 1), "closed loop: start and end are one stop")
+var sought = Journey(stopping, mode: .once)
+sought.travel(150, seconds: 1)
+sought.seek(to: 0.9)
+expect(sought.waitLeft == 0, "waits: jumping along the route ends the wait")
+
+// MARK: Resuming
+
+for shape in shapes {
+    for mode in RepeatMode.allCases {
+        var journey = Journey(shape.route, mode: mode)
+        journey.advance(shape.route.length * 1.3)
+        let resumed = Journey(shape.route, mode: mode, done: journey.done, isReversed: journey.isReversed, waitLeft: 3)
+        expect(gap(journey, resumed) < 0.001 && resumed.waitLeft == 3 && agrees(resumed), "\(shape.name), \(mode.rawValue): resumes on the same spot")
+    }
+}
+expect(agrees(Journey(route, mode: .once, done: .nan, isReversed: false, waitLeft: -.infinity)), "resuming from damaged numbers is safe")
+
+// MARK: Driving
+
+let blockCorner = Geometry.offset(start, east: 0, north: 1500)
+let drive = Route([start, blockCorner, Geometry.offset(blockCorner, east: 1500, north: 0)])!
+for cruiseKmh in [20.0, 50, 130] {
+    let cruise = cruiseKmh / 3.6
+    var car = Journey(drive, mode: .once), driver = Driver()
+    var fastest = 0.0, cornerSpeed = Double.infinity, biggestChange = 0.0, lights = 0, ticks = 0, wasRed = false, last = 0.0
+    while !car.hasArrived && ticks < 20_000 {
+        ticks += 1
+        let metres = driver.metres(along: car, cruise: cruise, seconds: 0.5, random: { ($0.lowerBound + $0.upperBound) / 2 })
+        if abs(car.done - 1500) < 10, metres > 0 { cornerSpeed = min(cornerSpeed, metres * 2) }
+        if driver.lightLeft > 0, !wasRed { lights += 1 }
+        wasRed = driver.lightLeft > 0
+        fastest = max(fastest, driver.velocity)
+        if !wasRed { biggestChange = max(biggestChange, driver.velocity - last) }
+        last = driver.velocity
+        car.travel(metres, seconds: 0.5)
+    }
+    let label = "driving at \(Int(cruiseKmh))"
+    expect(car.hasArrived && ticks < 5000, "\(label): gets there")
+    expect(fastest <= cruise + 0.001 && fastest > cruise * 0.95, "\(label): reaches the chosen speed and no more")
+    expect(cornerSpeed < 6.5, "\(label): slows down for the corner")
+    expect(biggestChange <= 1.001 + 1.5, "\(label): speeds up gradually")
+    expect(lights >= 2, "\(label): stops at lights")
+}
+
 // MARK: GPX
 
 func gpx(_ body: String) -> Data {

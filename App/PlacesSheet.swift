@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 /// Saved places and routes, and GPX import.
 struct PlacesSheet: View {
+    @Environment(\.palette) private var palette
     @EnvironmentObject private var sim: Simulator
     @EnvironmentObject private var planner: Planner
     @Environment(\.dismiss) private var dismiss
@@ -33,14 +34,15 @@ struct PlacesSheet: View {
                     if tab == .places { placesContent } else { routesContent }
                 }
                 .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
                 .environment(\.editMode, $editMode)
             }
-            .background(Color(uiColor: .systemGroupedBackground))
+            .background(palette.page)
             .navigationTitle("Saved")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { barButtons }
         }
-        .tint(Theme.accent)
+        .tint(palette.accent)
         .alert("Rename place", isPresented: isRenaming, presenting: renaming) { place in
             TextField("Name", text: $newName)
             Button("Cancel", role: .cancel) {}
@@ -198,7 +200,7 @@ struct PlacesSheet: View {
             Button { isPickingFile = true } label: {
                 HStack {
                     Text(isImporting ? "Importing…" : "Import GPX file")
-                        .foregroundStyle(isImporting ? Color.secondary : Theme.accent)
+                        .foregroundStyle(isImporting ? Color.secondary : palette.accent)
                     Spacer()
                     if isImporting { ProgressView() }
                 }
@@ -212,7 +214,7 @@ struct PlacesSheet: View {
 
     private func open(_ route: SavedRoute) {
         guard !editMode.isEditing, !route.stops.isEmpty else { return }
-        planner.load(route.stops.map { Stop($0.coordinate, name: $0.name) })
+        planner.load(route.stops.map { Stop($0.coordinate, name: $0.name, wait: $0.wait ?? 0) })
         Haptics.tap()
         dismiss()
     }

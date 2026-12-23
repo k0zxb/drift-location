@@ -4,6 +4,7 @@ import SwiftUI
 struct HomeView: View {
     @EnvironmentObject private var sim: Simulator
     @EnvironmentObject private var planner: Planner
+    @EnvironmentObject private var themes: ThemeStore
     @AppStorage("mapStyle") private var mapStyle = "standard"
     @AppStorage("onboarded") private var onboarded = false
     @State private var sheet: Sheet?
@@ -12,13 +13,15 @@ struct HomeView: View {
     @State private var isFollowing = true
 
     private enum Sheet: Identifiable {
-        case search, places, settings, save(SaveSheet.Kind)
+        case search, places, settings, save(SaveSheet.Kind), check, theme
         var id: String {
             switch self {
             case .search: return "search"
             case .places: return "places"
             case .settings: return "settings"
             case .save: return "save"
+            case .check: return "check"
+            case .theme: return "theme"
             }
         }
     }
@@ -33,6 +36,7 @@ struct HomeView: View {
             .onChange(of: planner.mode) { _, mode in
                 if mode != .joystick { sim.stick = .zero }
             }
+            .onChange(of: themes.palette, initial: true) { _, palette in sim.accent = palette.accentLight }
             .task { startUp() }
     }
 
@@ -53,6 +57,8 @@ struct HomeView: View {
         case .places: PlacesSheet()
         case .settings: SettingsSheet()
         case .save(let kind): SaveSheet(kind: kind)
+        case .check: CheckSheet()
+        case .theme: NavigationStack { ThemeView() }
         }
     }
 
@@ -60,6 +66,8 @@ struct HomeView: View {
 
     private func startUp() {
         Tunnel.start()
+        themes.applyAppearance()
+        Task { await Alerts.scheduleExpiry() }
         sim.askForLocation()
         if !sim.hasPairing && !onboarded && !UserDefaults.standard.bool(forKey: "skipSetup") {
             showOnboarding = true
@@ -77,7 +85,9 @@ struct HomeView: View {
         case "search": sheet = .search
         case "places": sheet = .places
         case "savePlace": if let pin = planner.pin { sheet = .save(.place(pin)) }
-        case "settings": sheet = .settings
+        case "settings", "expiry": sheet = .settings
+        case "check": sheet = .check
+        case "theme": sheet = .theme
         case "onboarding": showOnboarding = true
         default: break
         }
@@ -106,6 +116,12 @@ struct HomeView: View {
                 RoundIconButton(icon: "gearshape", label: "Settings") { sheet = .settings }
             }
             StatusPill()
+            if Expiry.isSoon, let text = Expiry.text { expiryPill(text) }
+            #if DEBUG
+            if UserDefaults.standard.string(forKey: "demo") == "card", let card = sim.demoCard {
+                LockScreenCard(state: card).background(.thinMaterial, in: RoundedRectangle(cornerRadius: 24))
+            }
+            #endif
         }
         .frame(maxWidth: 560)
         .padding(.horizontal, Theme.gap)
@@ -113,6 +129,19 @@ struct HomeView: View {
         .padding(.bottom, 8)
         .frame(maxWidth: .infinity)
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    }
+
+    private func expiryPill(_ text: String) -> some View {
+        Button { sheet = .settings } label: {
+            Label("\(text). Renew it", systemImage: "exclamationmark.triangle.fill")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Color.primary)
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .surface(Capsule())
     }
 
     private var searchButton: some View {

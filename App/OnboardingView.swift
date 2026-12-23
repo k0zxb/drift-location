@@ -3,6 +3,7 @@ import UIKit
 
 /// The guided first setup. It never blocks: every page can be passed, and says what is still missing.
 struct OnboardingView: View {
+    @Environment(\.palette) private var palette
     @EnvironmentObject private var sim: Simulator
     @Environment(\.dismiss) private var dismiss
     @AppStorage("onboarded") private var onboarded = false
@@ -24,7 +25,7 @@ struct OnboardingView: View {
             page
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { footer }
-        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+        .background(palette.page.ignoresSafeArea())
         .task { await checker.watch() }
         .pairingImporter(isPresented: $importing)
         .messageBanner()
@@ -43,7 +44,7 @@ struct OnboardingView: View {
                 if step != .ready {
                     Button("Skip for now") { finish() }
                         .font(.subheadline)
-                        .foregroundStyle(Theme.accent)
+                        .foregroundStyle(palette.accent)
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
                 }
@@ -52,7 +53,7 @@ struct OnboardingView: View {
             HStack(spacing: 6) {
                 ForEach(SetupStep.allCases) { item in
                     Capsule()
-                        .fill(item.rawValue <= step.rawValue ? Theme.accent : Color.primary.opacity(0.12))
+                        .fill(item.rawValue <= step.rawValue ? palette.accent : Color.primary.opacity(0.12))
                         .frame(height: 4)
                 }
             }

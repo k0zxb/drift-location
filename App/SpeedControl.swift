@@ -2,6 +2,7 @@ import SwiftUI
 
 /// Pace buttons plus the exact speed. Tapping the speed opens a slider for fine changes.
 struct SpeedControl: View {
+    @Environment(\.palette) private var palette
     @EnvironmentObject private var sim: Simulator
     @AppStorage("units") private var units = Units.system
     @AppStorage("fineSpeed") private var showsFine = false
@@ -67,7 +68,7 @@ struct SpeedControl: View {
     private var fineControl: some View {
         HStack(spacing: 4) {
             stepButton("minus", up: false)
-            Slider(value: sliderPosition, in: 0...1).tint(Theme.accent)
+            Slider(value: sliderPosition, in: 0...1).tint(palette.accent)
             stepButton("plus", up: true)
         }
         .accessibilityElement(children: .ignore)
@@ -129,6 +130,7 @@ struct SpeedControl: View {
 
 /// A row of equal choices with 44-point targets, for use inside a card.
 struct ControlChoiceBar<Item: Hashable & Identifiable, Content: View>: View {
+    @Environment(\.palette) private var palette
     private let items: [Item]
     private let selected: Item
     private let select: (Item) -> Void
@@ -157,7 +159,7 @@ struct ControlChoiceBar<Item: Hashable & Identifiable, Content: View>: View {
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
-                .foregroundStyle(isSelected ? Theme.onAccent : Color.primary)
+                .foregroundStyle(isSelected ? palette.onAccent : Color.primary)
                 .padding(.horizontal, 6)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .background { if isSelected { selection } }
@@ -169,7 +171,7 @@ struct ControlChoiceBar<Item: Hashable & Identifiable, Content: View>: View {
 
     private var selection: some View {
         Capsule()
-            .fill(Theme.accent)
+            .fill(palette.accent)
             .padding(3)
             .matchedGeometryEffect(id: "selection", in: highlight)
     }

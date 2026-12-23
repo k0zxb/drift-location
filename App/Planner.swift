@@ -26,9 +26,12 @@ struct Stop: Identifiable, Equatable {
     var name: String?
     let latitude: Double
     let longitude: Double
+    /// Seconds to stay here before moving on.
+    var wait: Double
     var coordinate: CLLocationCoordinate2D { .init(latitude: latitude, longitude: longitude) }
 
-    init(_ coordinate: CLLocationCoordinate2D, name: String? = nil) {
+    init(_ coordinate: CLLocationCoordinate2D, name: String? = nil, wait: Double = 0) {
+        self.wait = wait
         latitude = coordinate.latitude
         longitude = coordinate.longitude
         self.name = name
@@ -60,6 +63,22 @@ final class Planner: ObservableObject {
 
     private var planTask: Task<Void, Never>?
     private var transport: MKDirectionsTransportType = .walking
+    /// How far along the preview each stop is.
+    private var marks: [Double] = []
+
+    /// Where the planned route leads.
+    var destination: String? { trackName ?? stops.last?.name }
+
+    /// Sets the wait at one stop, or at all of them.
+    func setWait(_ seconds: Double, at id: Stop.ID? = nil) {
+        for index in stops.indices where id == nil || stops[index].id == id { stops[index].wait = seconds }
+        applyWaits()
+    }
+
+    private func applyWaits() {
+        guard trackName == nil, preview != nil, marks.count == stops.count else { return }
+        preview?.waits = zip(marks, stops).filter { $0.1.wait > 0 }.map { Wait(metres: $0.0, seconds: $0.1.wait) }
+    }
 
     var pin: Stop? { stops.last }
 
@@ -184,6 +203,8 @@ final class Planner: ObservableObject {
             let plan = await Directions.plan(points, by: transport)
             guard !Task.isCancelled, let self else { return }
             self.preview = plan.route
+            self.marks = plan.marks
+            self.applyWaits()
             self.straightLegs = plan.straightLegs
             self.isPlanning = false
         }
@@ -192,9 +213,10 @@ final class Planner: ObservableObject {
 
 enum Directions {
     /// Joins the stops along real paths or roads, using a straight line where Apple Maps has no directions.
-    static func plan(_ stops: [CLLocationCoordinate2D], by transport: MKDirectionsTransportType) async -> (route: Route?, straightLegs: Int) {
+    static func plan(_ stops: [CLLocationCoordinate2D], by transport: MKDirectionsTransportType) async -> (route: Route?, straightLegs: Int, marks: [Double]) {
         var points: [CLLocationCoordinate2D] = []
         var straight = 0
+        var marks = [0.0]
         for (from, to) in zip(stops, stops.dropFirst()) {
             if Task.isCancelled { break }
             let request = MKDirections.Request()
@@ -209,7 +231,8 @@ enum Directions {
                 points += [from, to]
                 straight += 1
             }
+            marks.append(Route(points)?.length ?? 0)
         }
-        return (Route(points), straight)
+        return (Route(points), straight, marks)
     }
 }

@@ -3,6 +3,7 @@ import SwiftUI
 
 /// Finds a place by name, address, coordinates or map link, and puts it on the map.
 struct SearchSheet: View {
+    @Environment(\.palette) private var palette
     @EnvironmentObject private var sim: Simulator
     @EnvironmentObject private var planner: Planner
     @Environment(\.dismiss) private var dismiss
@@ -36,9 +37,10 @@ struct SearchSheet: View {
                 if text.isEmpty { history } else { answers(for: text) }
             }
             .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
             .scrollDismissesKeyboard(.immediately)
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background(palette.page)
         .messageBanner()
         .presentationDragIndicator(.visible)
         .onAppear { isFocused = true }
@@ -86,7 +88,7 @@ struct SearchSheet: View {
                 .frame(minHeight: 44)
                 .fixedSize()
         }
-        .tint(Theme.accent)
+        .tint(palette.accent)
         .padding(.leading, 16)
         .padding(.trailing, 8)
         .padding(.top, 20)
@@ -125,7 +127,7 @@ struct SearchSheet: View {
                     Spacer()
                     Button { withAnimation(.snappy) { sim.clearRecents() } } label: {
                         Text("Clear")
-                            .foregroundStyle(Theme.accent)
+                            .foregroundStyle(palette.accent)
                             .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
                             .contentShape(Rectangle())
                     }
@@ -224,7 +226,7 @@ struct SearchSheet: View {
             Section {
                 Button(action: submitSearch) {
                     Text("Search for “\(text)”")
-                        .foregroundStyle(Theme.accent)
+                        .foregroundStyle(palette.accent)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
@@ -351,6 +353,7 @@ extension SearchSheet {
 
     /// Empty and error states. They sit inside the list so they scroll at large text sizes.
     struct Notice: View {
+        @Environment(\.palette) private var palette
         let title: String
         let detail: String
         var actionTitle: String?
@@ -366,7 +369,7 @@ extension SearchSheet {
                 if let actionTitle {
                     Button(action: action) {
                         Text(actionTitle)
-                            .foregroundStyle(Theme.accent)
+                            .foregroundStyle(palette.accent)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }

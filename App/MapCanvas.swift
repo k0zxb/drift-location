@@ -3,6 +3,7 @@ import SwiftUI
 
 /// The map: the planned route and stops, the running route, and the simulated position.
 struct MapCanvas: View {
+    @Environment(\.palette) private var palette
     @EnvironmentObject private var sim: Simulator
     @EnvironmentObject private var planner: Planner
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -77,7 +78,7 @@ struct MapCanvas: View {
     private var previewContent: some MapContent {
         if let preview = planner.preview, !isRunningPlan {
             MapPolyline(memory.previewLine(for: preview).whole)
-                .stroke(Theme.pin, style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round, dash: [6, 9]))
+                .stroke(palette.pin, style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round, dash: [6, 9]))
         }
     }
 
@@ -87,10 +88,10 @@ struct MapCanvas: View {
             let line = memory.activeLine(for: route)
             let split = line.split(done: sim.travelled, isReturning: sim.isReturning)
             // The near part starts at the start of the route. On the way back, that is what is still ahead.
-            let near = sim.isReturning ? Theme.accent : Self.travelled
-            let far = sim.isReturning ? Self.travelled : Theme.accent
+            let near = sim.isReturning ? palette.accent : Self.travelled
+            let far = sim.isReturning ? Self.travelled : palette.accent
             if sim.passLength > route.length + 1, let closing = line.closing {
-                MapPolyline(closing).stroke(Theme.accent, style: Self.solid)
+                MapPolyline(closing).stroke(palette.accent, style: Self.solid)
             }
             MapPolyline(line.whole).stroke(far, style: Self.solid)
             if let head = split.head {
@@ -110,16 +111,16 @@ struct MapCanvas: View {
         if planner.mode == .route {
             ForEach(Array(planner.stops.enumerated()), id: \.element.id) { item in
                 if isLatePin(item.element) {
-                    Marker(item.element.name ?? "Pin", coordinate: item.element.coordinate).tint(Theme.pin)
+                    Marker(item.element.name ?? "Pin", coordinate: item.element.coordinate).tint(palette.pin)
                 } else {
                     Annotation(item.element.name ?? "Stop \(item.offset + 1)", coordinate: item.element.coordinate) {
-                        StopBadge(number: item.offset + 1, color: isRunningPlan ? Theme.accent : Theme.pin)
+                        StopBadge(number: item.offset + 1, color: isRunningPlan ? palette.accent : palette.pin)
                     }
                     .annotationTitles(item.element.name == nil ? .hidden : .automatic)
                 }
             }
         } else if let pin = planner.pin, !isSimulated(at: pin.coordinate) {
-            Marker(pin.name ?? "Pin", coordinate: pin.coordinate).tint(Theme.pin)
+            Marker(pin.name ?? "Pin", coordinate: pin.coordinate).tint(palette.pin)
         }
     }
 
@@ -253,6 +254,7 @@ struct MapCanvas: View {
 // MARK: - Markers
 
 private struct SimulatedMarker: View {
+    @Environment(\.palette) private var palette
     let icon: String
     let heading: Double?
     /// Not limited to 0...360, so turning from 350° to 10° goes the short way.
@@ -262,13 +264,13 @@ private struct SimulatedMarker: View {
         ZStack {
             arrow
             Circle()
-                .fill(Theme.accent)
+                .fill(palette.accent)
                 .frame(width: 36, height: 36)
                 .overlay(Circle().stroke(.white, lineWidth: 3))
                 .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
             Image(systemName: icon)
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Theme.onAccent)
+                .foregroundStyle(palette.onAccent)
         }
         .frame(width: 68, height: 68)
         .allowsHitTesting(false)
@@ -285,7 +287,7 @@ private struct SimulatedMarker: View {
     private var arrow: some View {
         ZStack {
             Image(systemName: "arrowtriangle.up.fill").font(.system(size: 20)).foregroundStyle(.white)
-            Image(systemName: "arrowtriangle.up.fill").font(.system(size: 13)).foregroundStyle(Theme.accent)
+            Image(systemName: "arrowtriangle.up.fill").font(.system(size: 13)).foregroundStyle(palette.accent)
         }
         .offset(y: -25)
         .rotationEffect(.degrees(angle))

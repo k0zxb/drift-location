@@ -6,12 +6,16 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     TARGETED_DEVICE_FAMILY: "1,2"
+    MARKETING_VERSION: "2.1.0"
+    CURRENT_PROJECT_VERSION: "3"
+    ARCHS: arm64
 targets:
   Drift:
     type: application
     platform: iOS
-    sources: [App]
+    sources: [App, Shared]
     dependencies:
+      - target: DriftWidget
       - framework: Vendor/IDevice.xcframework
         embed: false
       - sdk: Security.framework
@@ -22,10 +26,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.drift.location
-        MARKETING_VERSION: "2.0.0"
-        CURRENT_PROJECT_VERSION: "2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        ARCHS: arm64
+        ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
         SWIFT_INCLUDE_PATHS: $(SRCROOT)/Loopback/include
         LIBRARY_SEARCH_PATHS: $(SRCROOT)/Vendor/loopback/$(PLATFORM_NAME)
         OTHER_LDFLAGS: -ldriftwg
@@ -39,6 +41,7 @@ targets:
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UIBackgroundModes: [location]
+        NSSupportsLiveActivities: true
         NSLocationWhenInUseUsageDescription: Shows where your iPhone thinks it is, and keeps the simulation running in the background.
         NSLocalNetworkUsageDescription: Connects to this iPhone's own developer service through the local tunnel.
         NSBonjourServices:
@@ -58,3 +61,20 @@ targets:
             LSHandlerRank: Alternate
             LSItemContentTypes: [com.topografix.gpx]
         LSSupportsOpeningDocumentsInPlace: true
+  # The Lock Screen and Dynamic Island controls.
+  DriftWidget:
+    type: app-extension
+    platform: iOS
+    sources: [Widget, Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.drift.location.widget
+        SKIP_INSTALL: YES
+    info:
+      path: Generated/Widget-Info.plist
+      properties:
+        CFBundleDisplayName: Drift
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
