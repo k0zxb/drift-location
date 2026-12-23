@@ -28,7 +28,7 @@ jobs:
 
   build:
     name: ${{ matrix.name }}
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -39,11 +39,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Use Xcode 26
+        run: |
+          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          echo "$xcode"
+
+      - uses: actions/cache@v4
+        id: vendor
+        with:
+          path: Vendor
+          key: vendor-${{ matrix.sdk }}-${{ env.LIB_SHA256 }}-${{ hashFiles('Loopback/**') }}
+
       - name: Geometry tests
         if: matrix.name == 'launch-test'
         run: swiftc App/Geometry.swift App/GPX.swift Tests/main.swift -o "$RUNNER_TEMP/tests" && "$RUNNER_TEMP/tests"
 
       - name: Fetch the idevice library
+        if: steps.vendor.outputs.cache-hit != 'true'
         run: |
           curl -fsSL --retry 3 "$LIB_URL" -o "$RUNNER_TEMP/lib.zip"
           echo "$LIB_SHA256  $RUNNER_TEMP/lib.zip" | shasum -a 256 -c -
@@ -52,9 +65,11 @@ jobs:
           mv "$RUNNER_TEMP/lib/swift/IDevice.xcframework" Vendor/
 
       - uses: actions/setup-go@v5
+        if: steps.vendor.outputs.cache-hit != 'true'
         with: { go-version: stable, cache: false }
 
       - name: Build the tunnel endpoint
+        if: steps.vendor.outputs.cache-hit != 'true'
         working-directory: Loopback
         env:
           GOOS: ios
@@ -94,7 +109,7 @@ jobs:
       - name: Launch in the simulator
         if: matrix.name == 'launch-test'
         run: |
-          id=$(xcrun simctl list devices available -j | python3 -c "import json,sys; print(next(d['udid'] for r in json.load(sys.stdin)['devices'].values() for d in r if d['name'].startswith('iPhone')))")
+          id=$(xcrun simctl list devices available -j | python3 -c "import json,re,sys; d=json.load(sys.stdin)['devices']; v=lambda k: [int(n) for n in re.findall(r'\d+', k)]; print(next(x['udid'] for k in sorted((k for k in d if 'iOS' in k), key=v, reverse=True) for x in d[k] if x['name'].startswith('iPhone')))")
           xcrun simctl boot "$id" && xcrun simctl bootstatus "$id" -b
           xcrun simctl install "$id" build/Debug-iphonesimulator/Drift.app
           xcrun simctl privacy "$id" grant location app.drift.location

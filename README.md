@@ -10,21 +10,30 @@ Push this folder to a GitHub repository. The **Build IPA** action runs, and `Dri
 
 ## Set up the iPhone (once)
 
-1. Sideload `Drift.ipa` with Sideloadly, AltStore, SideStore or similar. A free Apple ID works, but the app then expires every 7 days.
+1. Sideload `Drift.ipa` with Sideloadly, AltStore, SideStore or similar. With a free Apple ID the app expires after 7 days unless something re-signs it (see Keep it installed).
 2. Turn on **Settings › Privacy & Security › Developer Mode**. The option appears after a sideload.
-3. On your PC, get [idevice_pair](https://github.com/jkcoxson/idevice_pair/releases). Plug in the iPhone, tap Trust, and create an **RPPairing** file (not the lockdown type). Send it to the phone, for example through iCloud Drive.
+3. On your PC, get [idevice_pair](https://github.com/jkcoxson/idevice_pair/releases). Plug in the iPhone, tap Trust, choose **Remote pairing** (not Lockdown) and click **Create**, then **Save to file**. Send it to the phone, for example by emailing it to yourself. If idevice_pair closes at once on a PC with Intel graphics, start it with the environment variable `WGPU_BACKEND=dx12`.
 4. Install [WireGuard](https://apps.apple.com/app/id1441195209) from the App Store.
-5. In Drift, open Setup, import the pairing file, then tap **Send profile to WireGuard** and choose WireGuard. Allow the VPN when iOS asks.
+5. In Drift, follow the setup guide: import the pairing file, then tap **Send profile to WireGuard** and choose WireGuard. Allow the VPN when iOS asks.
 
 The pairing file gives developer access to your phone. Don't share it or commit it.
 
 ## Use it
 
 1. On Wi-Fi, switch on the Drift tunnel in WireGuard. iOS runs one VPN at a time, so turn others off.
-2. Tap the map, then **Teleport here**. For a walk, turn on **Route**, tap two or more stops, then **Start route**.
+2. Pick **Teleport**, **Route** or **Joystick**.
+   - Teleport: tap the map or search, then **Teleport here**.
+   - Route: tap two or more stops, then **Start route**. Drag the bar to jump along it. GPX files can be imported under Saved > Routes.
+   - Joystick: **Start here**, then drag the pad. The lock keeps you walking after you let go.
 3. **Stop** restores your real location. If it ever sticks, restart the iPhone.
 
 The first start after each reboot loads Apple's developer image (about 20 MB, then cached).
+
+## Keep it installed
+
+- Free Apple ID: signed for 7 days, three sideloaded apps at most. Sideloadly's automatic refresh re-signs it while the PC is on and can see the phone.
+- Paid Apple Developer account: signed for up to a year.
+- To update, install the new IPA over the old one with the same Apple ID. The pairing file, places and routes are kept.
 
 ## Limits
 
