@@ -12,6 +12,8 @@ struct MapCanvas: View {
     @State private var camera: MapCameraPosition = .userLocation(fallback: .automatic)
     /// Where the marker is drawn. Follows `sim.position`, but gliding.
     @State private var shown: CLLocationCoordinate2D?
+    /// The stops the running route was planned from. Any other stop is a pin placed since.
+    @State private var runningStops: Set<Stop.ID> = []
     @State private var memory = MapMemory()
 
     init(isFollowing: Binding<Bool>) {
@@ -36,6 +38,9 @@ struct MapCanvas: View {
         }
         .onChange(of: camera.positionedByUser) { _, byUser in
             if byUser { stopFollowingIfPanned() }
+        }
+        .onChange(of: sim.route != nil, initial: true) { _, isRunning in
+            if isRunning { runningStops = Set(planner.stops.map(\.id)) } else { routeEnded() }
         }
     }
 
@@ -63,10 +68,9 @@ struct MapCanvas: View {
         }
     }
 
-    /// The running route is usually the planned one, so the plan is only drawn when it differs.
+    /// Whether the plan on screen is the one now running, perhaps with a pin added since. Its line is already drawn.
     private var isRunningPlan: Bool {
-        guard let active = sim.route, let preview = planner.preview else { return false }
-        return RouteKey(active) == RouteKey(preview)
+        sim.route != nil && planner.stops.contains { runningStops.contains($0.id) }
     }
 
     @MapContentBuilder
@@ -81,11 +85,11 @@ struct MapCanvas: View {
     private var activeContent: some MapContent {
         if let route = sim.route {
             let line = memory.activeLine(for: route)
-            let split = line.split(progress: sim.progress, loops: sim.repeatMode == .loop, at: sim.position)
-            // `split` measures from the start of the route. On the way back, that part is what is still ahead.
-            let near = split.isReversed ? Theme.accent : Self.travelled
-            let far = split.isReversed ? Self.travelled : Theme.accent
-            if sim.repeatMode == .loop, let closing = line.closing {
+            let split = line.split(done: sim.travelled, isReturning: sim.isReturning)
+            // The near part starts at the start of the route. On the way back, that is what is still ahead.
+            let near = sim.isReturning ? Theme.accent : Self.travelled
+            let far = sim.isReturning ? Self.travelled : Theme.accent
+            if sim.passLength > route.length + 1, let closing = line.closing {
                 MapPolyline(closing).stroke(Theme.accent, style: Self.solid)
             }
             MapPolyline(line.whole).stroke(far, style: Self.solid)
@@ -105,10 +109,14 @@ struct MapCanvas: View {
     private var stopsContent: some MapContent {
         if planner.mode == .route {
             ForEach(Array(planner.stops.enumerated()), id: \.element.id) { item in
-                Annotation(item.element.name ?? "Stop \(item.offset + 1)", coordinate: item.element.coordinate) {
-                    StopBadge(number: item.offset + 1, color: isRunningPlan ? Theme.accent : Theme.pin)
+                if isLatePin(item.element) {
+                    Marker(item.element.name ?? "Pin", coordinate: item.element.coordinate).tint(Theme.pin)
+                } else {
+                    Annotation(item.element.name ?? "Stop \(item.offset + 1)", coordinate: item.element.coordinate) {
+                        StopBadge(number: item.offset + 1, color: isRunningPlan ? Theme.accent : Theme.pin)
+                    }
+                    .annotationTitles(item.element.name == nil ? .hidden : .automatic)
                 }
-                .annotationTitles(item.element.name == nil ? .hidden : .automatic)
             }
         } else if let pin = planner.pin, !isSimulated(at: pin.coordinate) {
             Marker(pin.name ?? "Pin", coordinate: pin.coordinate).tint(Theme.pin)
@@ -123,6 +131,12 @@ struct MapCanvas: View {
             }
             .annotationTitles(.hidden)
         }
+    }
+
+    /// A pin placed while a route runs, as somewhere to teleport to. It is not part of the route.
+    private func isLatePin(_ stop: Stop) -> Bool {
+        guard sim.route != nil, !runningStops.contains(stop.id) else { return false }
+        return isRunningPlan || planner.stops.count == 1
     }
 
     /// The marker already shows this spot, so a pin on top of it would only hide it.
@@ -155,12 +169,22 @@ struct MapCanvas: View {
 
     /// Only ever changes the plan; a running route carries on.
     private func place(_ coordinate: CLLocationCoordinate2D) {
+        if planner.mode == .route, let pin = planner.pin, isLatePin(pin) { planner.undo() }
         if planner.mode == .route, planner.trackName == nil, planner.stops.count >= Planner.maxStops {
             sim.message = "A route can have up to \(Planner.maxStops) stops."
             return
         }
         planner.place(coordinate)
         Haptics.tap()
+    }
+
+    /// Takes an unused late pin back out, so the plan is again the route that was running.
+    private func routeEnded() {
+        let hasRunningStops = planner.stops.contains { runningStops.contains($0.id) }
+        if planner.mode == .route, hasRunningStops, let pin = planner.pin, !runningStops.contains(pin.id) {
+            planner.undo()
+        }
+        runningStops = []
     }
 
     // MARK: Camera
@@ -379,7 +403,6 @@ private final class RouteLine {
     struct Split {
         var head: MKPolyline?
         var tip: MKPolyline?
-        var isReversed: Bool
     }
 
     let key: RouteKey
@@ -389,17 +412,15 @@ private final class RouteLine {
 
     private let route: Route
     private let marks: [Double]
-    private let closingLength: Double
     private let blockSize: Int
     private var headBlock = 0
     private var headLine: MKPolyline?
-    private var isReversed = false
     private var last: (metres: Double, split: Split)?
 
     init(_ route: Route) {
         self.route = route
         key = RouteKey(route)
-        whole = Self.polyline(route.points)
+        whole = RouteLine.polyline(route.points)
         blockSize = max(32, route.points.count / 64)
 
         var marks = [0.0]
@@ -410,40 +431,28 @@ private final class RouteLine {
         self.marks = marks
 
         let start = route.points[0], end = route.points[route.points.count - 1]
-        closingLength = Geometry.distance(end, start)
-        closing = closingLength > 1 ? Self.polyline([end, start]) : nil
+        closing = Geometry.distance(end, start) > 1 ? RouteLine.polyline([end, start]) : nil
     }
 
     /// The part of the route between its start and the marker, in two pieces.
-    func split(progress: Double, loops: Bool, at position: CLLocationCoordinate2D?) -> Split {
-        let done = progress * (route.length + (loops ? closingLength : 0))
-        if done > route.length {
-            // On the closing leg: the route itself is all behind.
-            return Split(head: whole, tip: nil, isReversed: false)
-        }
-        if let position { updateDirection(done: done, position: position) }
-
-        let metres = min(route.length, max(0, isReversed ? route.length - done : done))
-        if let last, last.metres == metres, last.split.isReversed == isReversed { return last.split }
+    func split(done: Double, isReturning: Bool) -> Split {
+        let metres = min(route.length, max(0, isReturning ? route.length - done : done))
+        if let last, last.metres == metres { return last.split }
 
         let index = lastPoint(before: metres)
         let block = index / blockSize
         if block != headBlock {
             headBlock = block
-            headLine = block == 0 ? nil : Self.polyline(Array(route.points[0...(block * blockSize)]))
+            headLine = block == 0 ? nil : RouteLine.polyline(Array(route.points[0...(block * blockSize)]))
         }
-        let tip = Array(route.points[(block * blockSize)...index]) + [route.position(at: metres)]
-        let split = Split(head: headLine, tip: metres > 0 ? Self.polyline(tip) : nil, isReversed: isReversed)
+        var tip: MKPolyline?
+        if metres > 0 {
+            let points = Array(route.points[(block * blockSize)...index]) + [route.position(at: metres)]
+            tip = RouteLine.polyline(points)
+        }
+        let split = Split(head: headLine, tip: tip)
         last = (metres, split)
         return split
-    }
-
-    /// Going back and forth, the engine measures each pass from where it began, so the position tells the direction.
-    private func updateDirection(done: Double, position: CLLocationCoordinate2D) {
-        let forward = Geometry.distance(route.position(at: done), position)
-        let backward = Geometry.distance(route.position(at: route.length - done), position)
-        // The two agree halfway along; keep the current direction unless the other is clearly right.
-        if isReversed ? forward + 1 < backward : backward + 1 < forward { isReversed.toggle() }
     }
 
     private func lastPoint(before metres: Double) -> Int {

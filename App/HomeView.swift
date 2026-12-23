@@ -38,6 +38,8 @@ struct HomeView: View {
 
     private var screen: some View {
         MapCanvas(isFollowing: $isFollowing)
+            // Keeps the simulated position clear of the joystick.
+            .safeAreaPadding(.bottom, showsJoystick ? 100 : 0)
             .overlay(alignment: .bottomTrailing) { sideControls }
             .safeAreaInset(edge: .top, spacing: 0) { topBar }
             .safeAreaInset(edge: .bottom, spacing: 0) { bottomPanel }
