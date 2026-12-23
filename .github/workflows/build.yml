@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   LIB_URL: https://github.com/jkcoxson/idevice/releases/download/v0.1.68/idevice-xcframework-v0.1.68.zip
   LIB_SHA256: c9eccdd1942de756d746a2569d93302774ab0eff1cff314ec8118f768b3d8dc7
@@ -26,16 +30,10 @@ jobs:
       - run: go vet .
       - run: go test -race -timeout 60s -v .
 
-  build:
-    name: ${{ matrix.name }}
+  # One job on purpose: every extra Mac is another wait in GitHub's queue.
+  app:
     runs-on: macos-15
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: ipa, sdk: iphoneos, config: Release, triple: arm64-apple-ios17.4 }
-          - { name: launch-test, sdk: iphonesimulator, config: Debug, triple: arm64-apple-ios17.4-simulator }
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
@@ -45,15 +43,14 @@ jobs:
           echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
           echo "$xcode"
 
+      - name: Geometry tests
+        run: swiftc App/Geometry.swift App/GPX.swift Tests/main.swift -o "$RUNNER_TEMP/tests" && "$RUNNER_TEMP/tests"
+
       - uses: actions/cache@v4
         id: vendor
         with:
           path: Vendor
-          key: vendor-${{ matrix.sdk }}-${{ env.LIB_SHA256 }}-${{ hashFiles('Loopback/**') }}
-
-      - name: Geometry tests
-        if: matrix.name == 'launch-test'
-        run: swiftc App/Geometry.swift App/GPX.swift Tests/main.swift -o "$RUNNER_TEMP/tests" && "$RUNNER_TEMP/tests"
+          key: vendor-2-${{ env.LIB_SHA256 }}-${{ hashFiles('Loopback/**') }}
 
       - name: Fetch the idevice library
         if: steps.vendor.outputs.cache-hit != 'true'
@@ -61,7 +58,7 @@ jobs:
           curl -fsSL --retry 3 "$LIB_URL" -o "$RUNNER_TEMP/lib.zip"
           echo "$LIB_SHA256  $RUNNER_TEMP/lib.zip" | shasum -a 256 -c -
           unzip -q "$RUNNER_TEMP/lib.zip" -d "$RUNNER_TEMP/lib"
-          mkdir -p Vendor/loopback
+          mkdir -p Vendor
           mv "$RUNNER_TEMP/lib/swift/IDevice.xcframework" Vendor/
 
       - uses: actions/setup-go@v5
@@ -76,28 +73,29 @@ jobs:
           GOARCH: arm64
           CGO_ENABLED: 1
         run: |
-          sdk=$(xcrun --sdk ${{ matrix.sdk }} --show-sdk-path)
-          export CC="$(xcrun --sdk ${{ matrix.sdk }} --find clang)"
-          export CGO_CFLAGS="-target ${{ matrix.triple }} -isysroot $sdk"
-          export CGO_LDFLAGS="$CGO_CFLAGS"
           go mod tidy
-          go build -trimpath -tags netgo -buildmode=c-archive -o "$GITHUB_WORKSPACE/Vendor/loopback/libdriftwg.a" .
+          for target in iphoneos:arm64-apple-ios17.4 iphonesimulator:arm64-apple-ios17.4-simulator; do
+            name=${target%%:*}; triple=${target#*:}
+            sdk=$(xcrun --sdk "$name" --show-sdk-path)
+            export CC="$(xcrun --sdk "$name" --find clang)"
+            export CGO_CFLAGS="-target $triple -isysroot $sdk"
+            export CGO_LDFLAGS="$CGO_CFLAGS"
+            go build -trimpath -tags netgo -buildmode=c-archive -o "$GITHUB_WORKSPACE/Vendor/loopback/$name/libdriftwg.a" .
+          done
 
-      - name: Generate the Xcode project
+      - name: Compile for iPhone
         run: |
           command -v xcodegen || brew install xcodegen
           xcodegen generate
-
-      - name: Compile
-        run: |
-          set -o pipefail
-          xcodebuild -project Drift.xcodeproj -target Drift -configuration ${{ matrix.config }} \
-            -sdk ${{ matrix.sdk }} SYMROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO build > build.log 2>&1 \
-            || { grep -E 'error:|Undefined|duplicate symbol' build.log | sort -u | head -60; tail -40 build.log; exit 1; }
-          grep -E '\.swift.*warning:' build.log | sort -u || true
+          cat > "$RUNNER_TEMP/compile" <<'EOF'
+          xcodebuild -project Drift.xcodeproj -target Drift -configuration "$1" -sdk "$2" \
+            SYMROOT="$PWD/build" OBJROOT="$PWD/build/obj-$2" CODE_SIGNING_ALLOWED=NO build > "$2.log" 2>&1 \
+            || { grep -E 'error:|Undefined|duplicate symbol' "$2.log" | sort -u | head -60; tail -40 "$2.log"; exit 1; }
+          grep -E '\.swift.*warning:' "$2.log" | sort -u || true
+          EOF
+          bash "$RUNNER_TEMP/compile" Release iphoneos
 
       - name: Package and check the IPA
-        if: matrix.name == 'ipa'
         run: |
           app=build/Release-iphoneos/Drift.app
           plutil -lint "$app/Info.plist"
@@ -106,9 +104,14 @@ jobs:
           zip -qry Drift.ipa Payload
           unzip -tq Drift.ipa && ls -lh Drift.ipa
 
-      - name: Launch in the simulator
-        if: matrix.name == 'launch-test'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Drift-ipa
+          path: Drift.ipa
+
+      - name: Launch every screen in the simulator
         run: |
+          bash "$RUNNER_TEMP/compile" Debug iphonesimulator
           id=$(xcrun simctl list devices available -j | python3 -c "import json,re,sys; d=json.load(sys.stdin)['devices']; v=lambda k: [int(n) for n in re.findall(r'\d+', k)]; print(next(x['udid'] for k in sorted((k for k in d if 'iOS' in k), key=v, reverse=True) for x in d[k] if x['name'].startswith('iPhone')))")
           xcrun simctl boot "$id" && xcrun simctl bootstatus "$id" -b
           xcrun simctl install "$id" build/Debug-iphonesimulator/Drift.app
@@ -133,10 +136,10 @@ jobs:
           xcrun simctl ui "$id" appearance light
           xcrun simctl ui "$id" content_size accessibility-medium
           for demo in route live onboarding; do shot "large-$demo" 6 -skipSetup YES -demo "$demo"; done
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ${{ matrix.name == 'ipa' && 'Drift-ipa' || 'screenshots' }}
-          path: |
-            Drift.ipa
-            shots/
+          name: screenshots
+          path: shots/
+          if-no-files-found: ignore

@@ -27,7 +27,7 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ARCHS: arm64
         SWIFT_INCLUDE_PATHS: $(SRCROOT)/Loopback/include
-        LIBRARY_SEARCH_PATHS: $(SRCROOT)/Vendor/loopback
+        LIBRARY_SEARCH_PATHS: $(SRCROOT)/Vendor/loopback/$(PLATFORM_NAME)
         OTHER_LDFLAGS: -ldriftwg
     info:
       path: Generated/Info.plist
