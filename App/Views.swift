@@ -40,7 +40,7 @@ struct HomeView: View {
             .task {
                 Tunnel.start()
                 sim.askForLocation()
-                if !sim.hasPairing { showSetup = true }
+                if !sim.hasPairing && !UserDefaults.standard.bool(forKey: "skipSetup") { showSetup = true }
             }
     }
 

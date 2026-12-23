@@ -102,6 +102,11 @@ jobs:
           sleep 12
           xcrun simctl io "$id" screenshot screen.png
           ps -p "$pid" > /dev/null || { echo "The app crashed after launch"; exit 1; }
+          xcrun simctl terminate "$id" app.drift.location
+          xcrun simctl location "$id" set 51.5007,-0.1246
+          xcrun simctl launch "$id" app.drift.location -skipSetup YES
+          sleep 20
+          xcrun simctl io "$id" screenshot map.png
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -110,3 +115,4 @@ jobs:
           path: |
             Drift.ipa
             screen.png
+            map.png
