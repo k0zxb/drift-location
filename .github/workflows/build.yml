@@ -1,0 +1,112 @@
+name: Build IPA
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  LIB_URL: https://github.com/jkcoxson/idevice/releases/download/v0.1.68/idevice-xcframework-v0.1.68.zip
+  LIB_SHA256: c9eccdd1942de756d746a2569d93302774ab0eff1cff314ec8118f768b3d8dc7
+
+jobs:
+  tunnel-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: Loopback
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: stable, cache: false }
+      - run: go mod tidy
+      - run: go vet .
+      - run: go test -race -timeout 60s -v .
+
+  build:
+    name: ${{ matrix.name }}
+    runs-on: macos-26
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: ipa, sdk: iphoneos, config: Release, triple: arm64-apple-ios17.4 }
+          - { name: launch-test, sdk: iphonesimulator, config: Debug, triple: arm64-apple-ios17.4-simulator }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Geometry tests
+        if: matrix.name == 'launch-test'
+        run: swiftc App/Geometry.swift Tests/main.swift -o "$RUNNER_TEMP/tests" && "$RUNNER_TEMP/tests"
+
+      - name: Fetch the idevice library
+        run: |
+          curl -fsSL --retry 3 "$LIB_URL" -o "$RUNNER_TEMP/lib.zip"
+          echo "$LIB_SHA256  $RUNNER_TEMP/lib.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/lib.zip" -d "$RUNNER_TEMP/lib"
+          mkdir -p Vendor/loopback
+          mv "$RUNNER_TEMP/lib/swift/IDevice.xcframework" Vendor/
+
+      - uses: actions/setup-go@v5
+        with: { go-version: stable, cache: false }
+
+      - name: Build the tunnel endpoint
+        working-directory: Loopback
+        env:
+          GOOS: ios
+          GOARCH: arm64
+          CGO_ENABLED: 1
+        run: |
+          sdk=$(xcrun --sdk ${{ matrix.sdk }} --show-sdk-path)
+          export CC="$(xcrun --sdk ${{ matrix.sdk }} --find clang)"
+          export CGO_CFLAGS="-target ${{ matrix.triple }} -isysroot $sdk"
+          export CGO_LDFLAGS="$CGO_CFLAGS"
+          go mod tidy
+          go build -trimpath -tags netgo -buildmode=c-archive -o "$GITHUB_WORKSPACE/Vendor/loopback/libdriftwg.a" .
+
+      - name: Generate the Xcode project
+        run: |
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate
+
+      - name: Compile
+        run: |
+          set -o pipefail
+          xcodebuild -project Drift.xcodeproj -target Drift -configuration ${{ matrix.config }} \
+            -sdk ${{ matrix.sdk }} SYMROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO build > build.log 2>&1 \
+            || { grep -E 'error:|Undefined|duplicate symbol' build.log | sort -u | head -60; tail -40 build.log; exit 1; }
+          grep -E '\.swift.*warning:' build.log | sort -u || true
+
+      - name: Package and check the IPA
+        if: matrix.name == 'ipa'
+        run: |
+          app=build/Release-iphoneos/Drift.app
+          plutil -lint "$app/Info.plist"
+          lipo -archs "$app/Drift" | grep -qx arm64
+          mkdir Payload && cp -R "$app" Payload/
+          zip -qry Drift.ipa Payload
+          unzip -tq Drift.ipa && ls -lh Drift.ipa
+
+      - name: Launch in the simulator
+        if: matrix.name == 'launch-test'
+        run: |
+          id=$(xcrun simctl list devices available -j | python3 -c "import json,sys; print(next(d['udid'] for r in json.load(sys.stdin)['devices'].values() for d in r if d['name'].startswith('iPhone')))")
+          xcrun simctl boot "$id" && xcrun simctl bootstatus "$id" -b
+          xcrun simctl install "$id" build/Debug-iphonesimulator/Drift.app
+          xcrun simctl privacy "$id" grant location app.drift.location
+          pid=$(xcrun simctl launch "$id" app.drift.location | awk '{print $2}')
+          sleep 12
+          xcrun simctl io "$id" screenshot screen.png
+          ps -p "$pid" > /dev/null || { echo "The app crashed after launch"; exit 1; }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.name == 'ipa' && 'Drift-ipa' || 'launch-screenshot' }}
+          path: |
+            Drift.ipa
+            screen.png

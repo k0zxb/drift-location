@@ -1,0 +1,10 @@
+build/
+Vendor/
+Generated/
+Payload/
+*.xcodeproj/
+*.ipa
+*.plist
+*.mobiledevicepairing
+go.sum
+*.conf

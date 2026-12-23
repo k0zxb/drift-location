@@ -1,0 +1,4 @@
+module DriftWG {
+  header "drift_wg.h"
+  export *
+}
